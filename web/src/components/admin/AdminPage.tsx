@@ -11,7 +11,7 @@ import { MeetingTab } from './MeetingTab';
 import { UsageTipTab } from './UsageTipTab';
 
 const ADMIN_MENU = [
-  ['materials', '회의자료관리', '날짜 폴더를 고르고 본문, 별첨, 규정에 PDF를 올립니다.'],
+  ['materials', '회의자료관리', '본문, 별첨, 규정에 자료를 올립니다. 엑셀·한글 파일은 PDF로 변환합니다.'],
   ['meeting', '회의 일시', '회의 날짜와 시간을 정합니다.'],
   ['access', '접속 현황', '접속한 기기와 최근 기록을 봅니다.'],
   ['officers', '보직자', '로그인에 쓰는 직위와 이름을 등록합니다.'],

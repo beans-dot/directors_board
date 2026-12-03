@@ -109,7 +109,7 @@ describe('account memos and downloads', () => {
       const uploadedJson = await uploaded.json();
       assert.equal(uploaded.status, 200, JSON.stringify(uploadedJson));
       const fileId = uploadedJson.data.id;
-      assert.equal(fs.existsSync(path.join(root, '26.11.12.', '본문', '1_예산안.pdf')), true);
+      assert.equal(fs.existsSync(path.join(root, server.store.file(fileId).content_path)), true);
 
       const asUser = await fetch(`http://127.0.0.1:${port}/admin/meetings/${meetingId}/files`, {
         method: 'POST',
@@ -187,7 +187,7 @@ describe('account memos and downloads', () => {
       const doc = await pdfjs.getDocument({ data: pdfBytes, isEvalSupported: false, useSystemFonts: false }).promise;
       const text = (await (await doc.getPage(1)).getTextContent()).items.map((item) => item.str).join('');
       assert.match(text, /수정한 메모/);
-      const original = fs.readFileSync(path.join(root, '26.11.12.', '본문', '1_예산안.pdf'));
+      const original = fs.readFileSync(path.join(root, again.store.file(file.id).content_path));
       assert.equal(original.subarray(0, 5).toString(), '%PDF-');
       assert.notEqual(Buffer.from(pdfBytes).equals(original), true);
 
@@ -227,7 +227,7 @@ describe('account memos and downloads', () => {
       assert.equal(removed.payload.data.memosKept, true);
       assert.equal(fs.existsSync(path.join(root, '26.12.03.')), false);
       assert.equal(fs.existsSync(path.join(root, '.trash', `${extraUploadJson.data.id}.pdf`)), true);
-      assert.equal(fs.existsSync(path.join(root, '26.11.12.', '본문', '1_예산안.pdf')), true);
+      assert.equal(fs.existsSync(path.join(root, again.store.file(file.id).content_path)), true);
       const afterTree = await json(port2, 'GET', '/tree', null, cookieA);
       assert.equal(afterTree.payload.data.folders.some((folder) => folder.id === extra.payload.data.folderId), false);
       const home = await json(port2, 'GET', '/admin/home', null, adminCookie);

@@ -40,6 +40,7 @@ import { SplitPdfPane } from './SplitPdfPane';
 import { usePdfDrop } from './usePdfDrop';
 import { MARK_COLORS } from '../../domain/colors';
 import { Button } from '../common/Button';
+import { OriginalDownloadButton } from './OriginalDownloadButton';
 
 export function PdfViewer() {
   const doc = useViewer((state) => state.doc);
@@ -423,6 +424,7 @@ export function PdfViewer() {
               이 자료 내려받기
             </button>
           )}
+          {file && <OriginalDownloadButton file={file} />}
           {splitOpen && <p className="split-hint">자료 폴더 영역에서 보고싶은 PDF를 아래 영역으로 드래그 하세요</p>}
         </div>
       </div>

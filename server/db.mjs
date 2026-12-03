@@ -106,6 +106,13 @@ function ensureOfficerSort(db) {
   rows.forEach((row, index) => update.run(index + 1, row.id));
 }
 
+function ensureOriginalFiles(db) {
+  const columns = new Set(db.prepare('PRAGMA table_info(files)').all().map((column) => column.name));
+  for (const name of ['content_path', 'original_path', 'original_name', 'original_sha256']) {
+    if (!columns.has(name)) db.exec(`ALTER TABLE files ADD COLUMN ${name} TEXT NOT NULL DEFAULT ''`);
+  }
+}
+
 export function openStore(dbPath) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
@@ -114,6 +121,7 @@ export function openStore(dbPath) {
   db.exec('PRAGMA busy_timeout = 5000');
   db.exec(SCHEMA);
   ensureOfficerSort(db);
+  ensureOriginalFiles(db);
   try {
     fs.chmodSync(dbPath, 0o600);
   } catch {
@@ -306,16 +314,20 @@ export class Store {
   insertFile(row) {
     this.db
       .prepare(
-        `INSERT INTO files (id, meeting_id, category, name, sort_order, rel_path, size, sha256, deleted, created_at, updated_at)
-         VALUES (@id, @meeting_id, @category, @name, @sort_order, @rel_path, @size, @sha256, 0, @created_at, @updated_at)`,
+        `INSERT INTO files (id, meeting_id, category, name, sort_order, rel_path, size, sha256, deleted, created_at, updated_at, content_path, original_path, original_name, original_sha256)
+         VALUES (@id, @meeting_id, @category, @name, @sort_order, @rel_path, @size, @sha256, 0, @created_at, @updated_at, @content_path, @original_path, @original_name, @original_sha256)`,
       )
-      .run(row);
+      .run({ content_path: '', original_path: '', original_name: '', original_sha256: '', ...row });
   }
 
   updateFileBytes(id, fields) {
     this.db
-      .prepare('UPDATE files SET name = ?, rel_path = ?, size = ?, sha256 = ?, updated_at = ?, deleted = 0 WHERE id = ?')
-      .run(fields.name, fields.relPath, fields.size, fields.sha256, fields.updatedAt, id);
+      .prepare('UPDATE files SET name = ?, rel_path = ?, size = ?, sha256 = ?, updated_at = ?, content_path = ?, original_path = ?, original_name = ?, original_sha256 = ?, deleted = 0 WHERE id = ?')
+      .run(fields.name, fields.relPath, fields.size, fields.sha256, fields.updatedAt, fields.contentPath || '', fields.originalPath || '', fields.originalName || '', fields.originalSha256 || '', id);
+  }
+
+  retireDeletedPath(rel) {
+    this.db.prepare("UPDATE files SET rel_path = '.trash/' || id || '.pdf' WHERE rel_path = ? AND deleted = 1").run(rel);
   }
 
   markFileDeleted(id, updatedAt) {

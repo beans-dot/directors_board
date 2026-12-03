@@ -5,9 +5,9 @@ import {
   deleteMaterialFolder,
   loadAdminHome,
   reorderMaterialFiles,
-  replaceMaterialPdf,
+  replaceMaterialFile,
   setMaterialChangeNotice,
-  uploadMaterialPdf,
+  uploadMaterialFile,
 } from '../../api/materials';
 import type { AdminSettings, MeetingFileRecord, MeetingRecord } from '../../api/types';
 import { dateKeyToFolderDate, formatMeetingLabel, parseDateInput } from '../../domain/folderDate';
@@ -18,9 +18,12 @@ import { useTree } from '../../state/tree';
 import { Button } from '../common/Button';
 
 const BUCKETS = ['본문', '별첨', '규정'] as const;
+const MATERIAL_ACCEPT = '.pdf,.xls,.xlsx,.hwp,.hwpx';
 
-function isPdfFile(file: File) {
-  return file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+function processingMessage(file: File) {
+  return /\.(xls|xlsx|hwp|hwpx)$/i.test(file.name)
+    ? '파일 처리 중 (업로드·PDF 변환)'
+    : '파일 올리는 중';
 }
 
 function formatBytes(size: number) {
@@ -62,6 +65,7 @@ export function MaterialsTab() {
   const orderDrag = useRef<{ id: string; meetingId: string; bucket: string } | null>(null);
   const [targetMeetingId, setTargetMeetingId] = useState('');
   const [fileBusy, setFileBusy] = useState(false);
+  const [processingStatus, setProcessingStatus] = useState('');
   const [dateText, setDateText] = useState('');
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -169,7 +173,6 @@ export function MaterialsTab() {
 
   const uploadFiles = (files: File[], bucket: string) => {
     const profile = useApp.getState().profile;
-    const pdfs = files.filter(isPdfFile);
     if (!files.length || locked) return;
     if (profile?.role !== 'admin') {
       useApp.getState().toast('관리자로 다시 전환해 주세요.');
@@ -179,28 +182,39 @@ export function MaterialsTab() {
       useApp.getState().toast('자료 폴더를 먼저 만들어 주세요.');
       return;
     }
-    if (!pdfs.length) {
-      useApp.getState().toast('PDF만 올릴 수 있습니다.');
-      return;
-    }
     setUploadBucket(bucket);
     void (async () => {
-      for (const file of pdfs) await uploadMaterialPdf(file, targetId, bucket);
-      await reloadAdmin();
-      await refreshTree('refresh');
-      const skipped = files.length - pdfs.length;
-      useApp
-        .getState()
-        .toast(
-          skipped
-            ? `${pdfs.length}개 PDF를 ${bucket}에 올렸습니다. PDF가 아닌 파일은 건너뛰었습니다.`
-            : `${pdfs.length}개 PDF를 ${bucket}에 올렸습니다.`,
-        );
+      let completed = 0;
+      let failure: Error | undefined;
+      for (const file of files) {
+        setProcessingStatus(`${file.name} — ${processingMessage(file)} (${completed + 1}/${files.length})`);
+        try {
+          await uploadMaterialFile(file, targetId, bucket);
+          completed += 1;
+        } catch (error) {
+          const saved = completed ? `${completed}개 자료는 올렸습니다. ` : '';
+          failure = new Error(`${saved}${file.name}: ${messageOf(error)}`);
+          break;
+        }
+      }
+      if (completed > 0) {
+        try {
+          await reloadAdmin();
+          await refreshTree('refresh');
+        } catch (error) {
+          if (!failure) throw error;
+        }
+      }
+      if (failure) throw failure;
+      useApp.getState().toast(`${completed}개 자료를 ${bucket}에 올렸습니다.`);
     })()
       .catch((error: unknown) => {
         useApp.getState().toast(error instanceof Error ? error.message : '올리지 못했습니다.');
       })
-      .finally(() => setUploadBucket(null));
+      .finally(() => {
+        setUploadBucket(null);
+        setProcessingStatus('');
+      });
   };
 
   const reorderFiles = (meeting: MeetingRecord, bucket: string, fromId: string, toId: string) => {
@@ -237,17 +251,17 @@ export function MaterialsTab() {
 
   const replaceFile = (file: MeetingFileRecord, next: File | undefined) => {
     if (!next || locked) return;
-    if (!isPdfFile(next)) {
-      useApp.getState().toast('PDF만 올릴 수 있습니다.');
-      return;
-    }
     setFileBusy(true);
-    void replaceMaterialPdf(next, file.id)
+    setProcessingStatus(`${next.name} — ${processingMessage(next)}`);
+    void replaceMaterialFile(next, file.id)
       .then(() => reloadAdmin())
       .then(() => refreshTree('refresh'))
       .then(() => useApp.getState().toast('자료를 교체했습니다. 개인 메모는 같은 자료에 남습니다.'))
       .catch((error: unknown) => useApp.getState().toast(messageOf(error)))
-      .finally(() => setFileBusy(false));
+      .finally(() => {
+        setFileBusy(false);
+        setProcessingStatus('');
+      });
   };
 
   const removeFile = (file: MeetingFileRecord) => {
@@ -314,7 +328,7 @@ export function MaterialsTab() {
             {confirming ? (
               <div className="materials-delete">
                 <p className="help">
-                  {selected.folderDate} 폴더와 그 안의 PDF를 지웁니다. 개인 메모는 계정에 남습니다.
+                  {selected.folderDate} 폴더와 그 안의 자료를 지웁니다. 개인 메모는 계정에 남습니다.
                   {scheduledHere ? ' 이 날짜로 잡혀 있는 회의 일시도 해제됩니다.' : ''}
                 </p>
                 <Button variant="danger" type="button" disabled={locked} onClick={removeFolder}>
@@ -383,9 +397,9 @@ export function MaterialsTab() {
                     }}
                   >
                     <input
-                      aria-label={`${bucket}에 PDF 올리기`}
+                      aria-label={`${bucket}에 자료 올리기`}
                       type="file"
-                      accept="application/pdf,.pdf"
+                      accept={MATERIAL_ACCEPT}
                       multiple
                       disabled={locked}
                       onChange={(event) => {
@@ -395,7 +409,7 @@ export function MaterialsTab() {
                       }}
                     />
                     <span>
-                      {uploadBucket === bucket ? '올리는 중' : 'PDF를 여기에 놓거나 선택'}
+                      {uploadBucket === bucket ? '파일 처리 중' : '자료를 여기에 놓거나 선택'}
                     </span>
                   </label>
                   {groups.length === 0 ? (
@@ -465,7 +479,7 @@ export function MaterialsTab() {
                                   <input
                                     aria-label={`${file.name} 변경`}
                                     type="file"
-                                    accept="application/pdf,.pdf"
+                                    accept={MATERIAL_ACCEPT}
                                     hidden
                                     disabled={locked}
                                     onChange={(event) => {
@@ -496,8 +510,13 @@ export function MaterialsTab() {
               );
             })}
           </div>
+          {processingStatus && <p className="help" role="status">{processingStatus}</p>}
+          {settings.documentConversionConfigured === false && (
+            <p className="help" role="status">자동 PDF 변환 프로그램이 아직 연결되지 않았습니다. 연결 전에는 PDF 파일을 올려 주세요.</p>
+          )}
           <p className="help">
-            PDF만 올릴 수 있습니다. 같은 이름의 자료는 교체로 바꿉니다. 자료를 지워도 개인 메모는
+            PDF, XLS, XLSX, HWP, HWPX 파일을 최대 30MB까지 올릴 수 있습니다. 엑셀·한글 파일은
+            PDF로 자동 변환하며 원본도 보관합니다. 같은 이름의 자료는 교체로 바꿉니다. 자료를 지워도 개인 메모는
             계정에 남고, 원본만 보관함으로 옮겨집니다.
           </p>
         </>

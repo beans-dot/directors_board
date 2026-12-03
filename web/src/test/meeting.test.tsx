@@ -91,7 +91,7 @@ describe('meeting calendar', () => {
     expect(screen.getByRole('gridcell', { selected: true }).getAttribute('aria-label')).toBe(
       '2026-10-30, 자료 폴더 있음',
     );
-    expect(screen.queryByLabelText('본문에 PDF 올리기')).toBeNull();
+    expect(screen.queryByLabelText('본문에 자료 올리기')).toBeNull();
     expect(screen.queryByRole('link', { name: 'Drive에서 자료 넣기' })).toBeNull();
     expect((screen.getByRole('textbox', { name: '회의 이름' }) as HTMLInputElement).value).toBe(
       '보직회의',
@@ -228,7 +228,7 @@ describe('meeting calendar', () => {
     fireEvent.change(folder, { target: { value: '2026-11-12' } });
     expect(screen.queryByText('예산안.pdf')).toBeNull();
     expect(within(screen.getByRole('region', { name: '규정' })).getByText('학칙.pdf')).toBeTruthy();
-    expect(screen.getByLabelText('본문에 PDF 올리기')).toBeTruthy();
+    expect(screen.getByLabelText('본문에 자료 올리기')).toBeTruthy();
   });
 
   it('creates a date folder from a typed date without changing the current meeting', async () => {
@@ -360,7 +360,7 @@ describe('meeting calendar', () => {
     vi.mocked(refreshTree).mockResolvedValueOnce(true);
     render(<MaterialsTab />);
     fireEvent.click(screen.getByRole('button', { name: '이 폴더 삭제' }));
-    expect(screen.getByText(/26\.10\.30\. 폴더와 그 안의 PDF를 지웁니다/)).toBeTruthy();
+    expect(screen.getByText(/26\.10\.30\. 폴더와 그 안의 자료를 지웁니다/)).toBeTruthy();
     expect(screen.getByText(/회의 일시도 해제됩니다/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '취소' }));
     expect(deleteMaterialFolder).not.toHaveBeenCalled();
@@ -468,7 +468,7 @@ describe('meeting calendar', () => {
     expect(useAdmin.getState().settings?.dateFolders).toHaveLength(1);
     expect(screen.queryByRole('button', { name: '회의 일시 삭제' })).toBeNull();
     expect(screen.getByText('아직 지정된 회의가 없습니다.')).toBeTruthy();
-    expect(screen.queryByLabelText('본문에 PDF 올리기')).toBeNull();
+    expect(screen.queryByLabelText('본문에 자료 올리기')).toBeNull();
   });
 
   it('hides delete when no meeting is saved', () => {

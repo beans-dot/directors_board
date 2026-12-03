@@ -5,6 +5,7 @@ import { PdfViewer } from '../components/viewer/PdfViewer';
 import { clearFileMarks } from '../services/runtime';
 import { useMemoStore } from '../state/memo';
 import { useViewer } from '../state/viewer';
+import { useTree } from '../state/tree';
 
 vi.mock('../services/runtime', async () => {
   const actual = await vi.importActual<typeof import('../services/runtime')>('../services/runtime');
@@ -44,6 +45,7 @@ describe('clear marks button', () => {
     vi.mocked(clearFileMarks).mockClear();
     useViewer.setState({ doc: null, file, local: null, loading: false, tool: 'select', readOnly: false });
     useMemoStore.setState({ items: [ink], activeId: null, editorId: null });
+    useTree.setState({ folders: [] });
   });
 
   it('says the download keeps memos and marks', () => {
@@ -51,6 +53,16 @@ describe('clear marks button', () => {
     expect(screen.getByRole('button', { name: '이 자료 내려받기' }).getAttribute('title')).toBe(
       '메모, 필기 등이 함께 다운로드 됩니다',
     );
+  });
+
+  it('places the converted original download directly after the PDF download', () => {
+    useViewer.setState({ file: { ...file, originalName: '본문.xlsx', originalExtension: 'xlsx' } });
+    render(<PdfViewer />);
+    expect(screen.getByRole('button', { name: 'XLSX 형태로 다운받기' }).previousElementSibling).toBe(
+      screen.getByRole('button', { name: '이 자료 내려받기' }),
+    );
+    expect(screen.getByRole('button', { name: '메모' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '손글씨' })).toBeTruthy();
   });
 
   it('asks before clearing every mark except memos', async () => {

@@ -21,6 +21,8 @@ export interface DriveNode {
   md5Checksum?: string;
   size?: number;
   sortOrder?: number;
+  originalName?: string;
+  originalExtension?: string;
   path: string;
   children?: DriveNode[];
 }
@@ -195,6 +197,7 @@ export interface PublicConfig {
 
 export interface AdminSettings {
   rootFolderSet: boolean;
+  documentConversionConfigured?: boolean;
   rootFolderName: string;
   resultFolderSet?: boolean;
   resultFolderName?: string;

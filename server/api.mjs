@@ -6,10 +6,11 @@ import { pathToFileURL } from 'node:url';
 import { openStore, tokenHash } from './db.mjs';
 import { composePdf, contentDisposition, zipPdfs } from './composePdf.mjs';
 import { autoMeetingPlan, nextFixedMeetingDate, todayKey, weekdayKey } from './holiday.mjs';
-import { BUCKETS, defaultDbPath, defaultMaterialsDir, ensureRoot, parseDateKey, parseFolderName, resolveInside, safePdfName } from './materials.mjs';
+import { BUCKETS, defaultDbPath, defaultMaterialsDir, ensureRoot, parseDateKey, parseFolderName, resolveInside } from './materials.mjs';
 import { manualOrderKey, preserveExistingOrder, sortUploadedAttachments } from './fileOrder.mjs';
+import { documentMime, MAX_UPLOAD_BYTES, uploadName, validateUpload, validateConvertedPdf } from './documentFormats.mjs';
+import { createDocumentConverter } from './documentConverter.mjs';
 
-const MAX_PDF_BYTES = 30 * 1024 * 1024;
 const SESSION_MS = 8 * 60 * 60 * 1000;
 const MEMO_TYPES = new Set(['pin', 'highlight', 'underline', 'ink']);
 const ID_RE = /^[A-Za-z0-9_-]{8,80}$/;
@@ -47,16 +48,20 @@ function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let oversized = false;
     req.on('data', (chunk) => {
+      if (oversized) return;
       size += chunk.length;
       if (size > limit) {
         reject(Object.assign(new Error('요청이 너무 큽니다.'), { status: 400, code: 'TOO_LARGE' }));
-        req.destroy();
+        oversized = true;
+        chunks.length = 0;
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('end', () => { if (!oversized) resolve(Buffer.concat(chunks)); });
+    req.on('aborted', () => reject(Object.assign(new Error('업로드 연결이 종료되었습니다.'), { status: 400, code: 'UPLOAD_CANCELLED' })));
     req.on('error', reject);
   });
 }
@@ -205,7 +210,15 @@ function fileNode(meeting, file) {
     md5Checksum: file.sha256,
     size: file.size,
     path: storedPath(meeting.folder_date, file.category, file.name),
+    ...originalMetadata(file),
   };
+}
+
+function originalMetadata(file) {
+  return file.original_name && file.original_path ? {
+    originalName: file.original_name,
+    originalExtension: path.extname(file.original_name).slice(1).toLowerCase(),
+  } : {};
 }
 
 function treeOf(store) {
@@ -270,6 +283,7 @@ function meetingAdmin(store) {
       category: file.category,
       sortOrder: file.sort_order,
       size: file.size,
+      ...originalMetadata(file),
     })),
   }));
 }
@@ -291,18 +305,17 @@ function createMeeting(store, root, input) {
   return store.meeting(id);
 }
 
-function assertPdf(bytes) {
-  if (!bytes.length || bytes.length > MAX_PDF_BYTES) fail(400, 'TOO_LARGE', 'PDF는 30MB 이하만 올릴 수 있습니다.');
-  if (!bytes.subarray(0, 1024).toString('latin1').includes('%PDF')) fail(400, 'NOT_PDF', 'PDF만 올릴 수 있습니다.');
-}
-
 function writeOriginal(root, rel, bytes) {
   const full = resolveInside(root, rel);
   if (!full) fail(400, 'INVALID_INPUT', '파일 경로가 올바르지 않습니다.');
   fs.mkdirSync(path.dirname(full), { recursive: true });
   const temp = `${full}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-  fs.writeFileSync(temp, bytes);
-  fs.renameSync(temp, full);
+  try {
+    fs.writeFileSync(temp, bytes, { mode: 0o600 });
+    fs.renameSync(temp, full);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
   return full;
 }
 
@@ -317,6 +330,107 @@ function readOriginal(root, rel) {
   }
   if (!stat.isFile()) return null;
   return { full, stat, bytes: fs.readFileSync(full) };
+}
+
+function fileVersion(file) {
+  return JSON.stringify([file.updated_at, file.sha256, file.rel_path, file.content_path, file.original_path, file.deleted]);
+}
+
+async function prepareMaterial(req, res, converter, timeoutMs, fallbackName) {
+  const bytes = await readBody(req, MAX_UPLOAD_BYTES);
+  const info = uploadName(req.headers['x-file-name'] || fallbackName);
+  validateUpload(bytes, info.extension);
+  if (info.extension === 'pdf') return { ...info, pdf: bytes, original: null };
+  if (!converter) fail(503, 'CONVERTER_NOT_CONFIGURED', '문서 자동 변환 프로그램이 아직 연결되지 않았습니다. PDF로 저장한 파일을 올리거나 관리자에게 연결을 요청해 주세요.');
+  const controller = new AbortController();
+  let timer;
+  const disconnected = () => {
+    if (!res.writableFinished) controller.abort(Object.assign(new Error('업로드 연결이 종료되었습니다.'), { status: 499, code: 'UPLOAD_CANCELLED' }));
+  };
+  res.on('close', disconnected);
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = Object.assign(new Error('PDF 변환 시간이 초과되었습니다. 자료는 등록하지 않았습니다. 잠시 후 다시 시도해 주세요.'), { status: 504, code: 'CONVERSION_TIMEOUT' });
+      controller.abort(error);
+      reject(error);
+    }, timeoutMs);
+    timer.unref?.();
+  });
+  const cancelled = new Promise((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+  });
+  try {
+    const pdf = await Promise.race([
+      Promise.resolve().then(() => converter({ bytes, name: info.name, extension: info.extension, signal: controller.signal })).then(validateConvertedPdf),
+      deadline,
+      cancelled,
+    ]);
+    return { ...info, pdf, original: bytes };
+  } catch (error) {
+    if (['CONVERTER_NOT_CONFIGURED', 'CONVERTER_BUSY', 'CONVERSION_TIMEOUT', 'CONVERSION_FAILED', 'UPLOAD_CANCELLED'].includes(error.code)) throw error;
+    fail(422, 'CONVERSION_FAILED', 'PDF로 변환하지 못했습니다. 암호·손상 여부와 원본 파일을 확인한 뒤 다시 시도해 주세요.');
+  } finally {
+    clearTimeout(timer);
+    res.off('close', disconnected);
+  }
+}
+
+// PDF and source use immutable generations. A single SQLite commit publishes
+// the matching pair; a failed conversion/write never replaces the active pair.
+function saveMaterial(root, store, meeting, bucket, prepared, expectedFile = null) {
+  const id = expectedFile?.id || newId('f_');
+  const rel = storedPath(meeting.folder_date, bucket, prepared.pdfName);
+  const generation = crypto.randomBytes(16).toString('hex');
+  const contentPath = `.converted/${id}/${generation}.pdf`;
+  const originalPath = prepared.original ? `.originals/${id}/${generation}.${prepared.extension}` : '';
+  const written = [];
+  try {
+    store.tx(() => {
+      const currentMeeting = store.meeting(meeting.id);
+      if (!currentMeeting || currentMeeting.hidden) fail(409, 'CONFLICT', '변환 중 자료 폴더가 삭제되었습니다. 목록을 새로고침해 주세요.');
+      if (expectedFile) {
+        const current = store.file(id);
+        if (!current || fileVersion(current) !== fileVersion(expectedFile)) fail(409, 'CONFLICT', '변환 중 다른 화면에서 자료를 변경했습니다. 목록을 새로고침한 뒤 다시 시도해 주세요.');
+      }
+      const collision = store.fileByPath(rel);
+      if (collision && !collision.deleted && collision.id !== id) fail(409, 'CONFLICT', '같은 이름의 자료가 있습니다. 교체를 사용해 주세요.');
+      store.retireDeletedPath(rel);
+      for (const [target, bytes] of [[contentPath || rel, prepared.pdf], ...(originalPath ? [[originalPath, prepared.original]] : [])]) {
+        writeOriginal(root, target, bytes);
+        written.push(target);
+      }
+      const stamp = nowIso();
+      const fields = {
+        name: prepared.pdfName, relPath: rel, contentPath, originalPath,
+        originalName: originalPath ? prepared.name : '',
+        originalSha256: originalPath ? sha256(prepared.original) : '',
+        size: prepared.pdf.length, sha256: sha256(prepared.pdf), updatedAt: stamp,
+      };
+      if (expectedFile) {
+        // Prevent a leftover legacy alias from being imported after a crash.
+        store.putSetting(`retiredPath:${expectedFile.rel_path}`, '1');
+        store.updateFileBytes(id, fields);
+      } else {
+        store.insertFile({
+          id, meeting_id: meeting.id, category: bucket, name: fields.name,
+          sort_order: store.nextSort(meeting.id, bucket), rel_path: rel,
+          size: fields.size, sha256: fields.sha256, created_at: stamp, updated_at: stamp,
+          content_path: contentPath, original_path: originalPath,
+          original_name: fields.originalName, original_sha256: fields.originalSha256,
+        });
+        if (bucket === '별첨') sortUploadedAttachments(store, meeting.id);
+      }
+      store.putSetting('treeRefreshAt', stamp);
+    });
+  } catch (error) {
+    for (const target of written) {
+      try { fs.rmSync(resolveInside(root, target), { force: true }); } catch { /* hidden orphan is never served */ }
+    }
+    throw error;
+  }
+  // Retain published generations for in-flight downloads and coherent backups.
+  // Legacy date-folder aliases are excluded from re-import by retiredPath above.
+  return { id, name: prepared.pdfName, path: rel, ...originalMetadata(store.file(id)) };
 }
 
 function annotationOf(row, meeting, file) {
@@ -522,7 +636,7 @@ function importLegacy(store, root) {
       for (const file of files) {
         if (!file.isFile() || !/\.pdf$/i.test(file.name)) continue;
         const rel = `${entry.name}/${bucket}/${file.name}`;
-        if (store.fileByPath(rel)) continue;
+        if (store.fileByPath(rel) || store.setting(`retiredPath:${rel}`) === '1') continue;
         const id = `legacy_${parsed.dateKey}`;
         if (!store.meeting(id)) {
           const stamp = nowIso();
@@ -579,8 +693,8 @@ function runAuto(store, root) {
   }
 }
 
-async function composedFile(root, store, session, file) {
-  const stored = readOriginal(root, file.rel_path);
+async function composedFile(root, store, session, file, snapshot = null) {
+  const stored = snapshot || readOriginal(root, file.content_path || file.rel_path);
   if (!stored) fail(404, 'NOT_FOUND', '원본 파일을 찾을 수 없습니다.');
   const meeting = store.meeting(file.meeting_id);
   const memos = store
@@ -607,8 +721,11 @@ export function createApiServer(root, options = {}) {
   importLegacy(store, base);
   preserveExistingOrder(store);
   ensureDateFolders(store, base);
+  const converter = Object.hasOwn(options, 'convertDocument') ? options.convertDocument : createDocumentConverter();
+  const configuredTimeout = Number(options.conversionTimeoutMs ?? process.env.DEPTHM_CONVERTER_TIMEOUT_MS ?? 180_000);
+  const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 180_000;
   const server = http.createServer((req, res) => {
-    void handle(req, res, base, store);
+    void handle(req, res, base, store, converter, timeoutMs);
   });
   server.store = store;
   server.on('close', () => {
@@ -621,7 +738,7 @@ export function createApiServer(root, options = {}) {
   return server;
 }
 
-async function handle(req, res, root, store) {
+async function handle(req, res, root, store, converter, conversionTimeoutMs) {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   const pathname = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname;
   try {
@@ -708,10 +825,10 @@ async function handle(req, res, root, store) {
       const session = sessionReady();
       const file = store.file(url.searchParams.get('id'));
       if (!file || file.deleted) fail(404, 'NOT_FOUND', '파일을 찾을 수 없습니다.');
-      const stored = readOriginal(root, file.rel_path);
+      const stored = readOriginal(root, file.content_path || file.rel_path);
       if (!stored) fail(404, 'NOT_FOUND', '파일을 찾을 수 없습니다.');
       if (pathname === '/meta') {
-        sendJson(res, 200, { ok: true, data: { fileId: file.id, name: file.name, modifiedTime: file.updated_at, md5Checksum: file.sha256, size: file.size } });
+        sendJson(res, 200, { ok: true, data: { fileId: file.id, name: file.name, modifiedTime: file.updated_at, md5Checksum: file.sha256, size: file.size, ...originalMetadata(file) } });
         return;
       }
       store.log({ userId: session.userId, name: session.name, position: session.position, action: '열람', target: file.name, at: nowIso() });
@@ -724,7 +841,7 @@ async function handle(req, res, root, store) {
         'X-Md5': file.sha256,
         'X-Size': String(file.size),
       });
-      fs.createReadStream(stored.full).pipe(res);
+      res.end(stored.bytes);
       return;
     }
     if (req.method === 'GET' && pathname === '/memos') {
@@ -761,15 +878,41 @@ async function handle(req, res, root, store) {
       res.end(composed.bytes);
       return;
     }
+    if (req.method === 'GET' && pathname === '/download/original') {
+      sessionReady();
+      const file = store.file(url.searchParams.get('id'));
+      const meeting = file && store.meeting(file.meeting_id);
+      if (!file || file.deleted || !meeting || meeting.hidden) fail(404, 'NOT_FOUND', '파일을 찾을 수 없습니다.');
+      if (!file.original_path || !file.original_name) fail(404, 'ORIGINAL_NOT_FOUND', '별도로 보관된 원본 문서가 없습니다.');
+      const stored = readOriginal(root, file.original_path);
+      if (!stored) fail(404, 'ORIGINAL_NOT_FOUND', '보관된 원본 문서를 찾을 수 없습니다. 관리자에게 문의해 주세요.');
+      if (sha256(stored.bytes) !== file.original_sha256) fail(409, 'ORIGINAL_CHANGED', '보관된 원본 문서의 상태가 변경되었습니다. 관리자에게 문의해 주세요.');
+      res.writeHead(200, {
+        'Content-Type': documentMime(file.original_name),
+        'Content-Length': String(stored.bytes.length),
+        'Content-Disposition': contentDisposition(file.original_name),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(stored.bytes);
+      return;
+    }
     if (req.method === 'GET' && pathname === '/download/meeting') {
       const session = sessionReady();
       const meeting = store.meeting(url.searchParams.get('id'));
       if (!meeting || meeting.hidden) fail(404, 'NOT_FOUND', '회의를 찾을 수 없습니다.');
       const files = store.filesFor(meeting.id);
+      // Read every source before awaiting PDF composition; admin changes must
+      // not mix material generations in one download.
+      const snapshots = files.map((file) => {
+        const stored = readOriginal(root, file.content_path || file.rel_path);
+        if (!stored) fail(404, 'NOT_FOUND', '파일을 찾을 수 없습니다.');
+        return stored;
+      });
       const entries = [];
       const used = new Set();
-      for (const file of files) {
-        const composed = await composedFile(root, store, session, file);
+      for (const [index, file] of files.entries()) {
+        const composed = await composedFile(root, store, session, file, snapshots[index]);
         let name = `${file.category}/${file.name}`;
         if (used.has(name)) name = `${file.category}/${file.sort_order}_${file.name}`;
         used.add(name);
@@ -809,6 +952,7 @@ async function handle(req, res, root, store) {
           settings: {
             rootFolderSet: true,
             rootFolderName: 'materials',
+            documentConversionConfigured: typeof converter === 'function' && converter.configured !== false,
             senderEmail: '',
             aliases: [],
             mailFromName: '',
@@ -937,31 +1081,9 @@ async function handle(req, res, root, store) {
         /* keep raw */
       }
       if (!BUCKETS.includes(bucket)) fail(400, 'INVALID_INPUT', '구분은 본문, 별첨, 규정 중 하나여야 합니다.');
-      const bytes = await readBody(req, MAX_PDF_BYTES);
-      assertPdf(bytes);
-      const name = safePdfName(req.headers['x-file-name']);
-      const rel = storedPath(meeting.folder_date, bucket, name);
-      if (store.fileByPath(rel) && !store.fileByPath(rel).deleted) fail(409, 'CONFLICT', '같은 이름의 자료가 있습니다. 교체를 사용해 주세요.');
-      writeOriginal(root, rel, bytes);
-      const id = newId('f_');
-      const stamp = nowIso();
-      store.tx(() => {
-        store.insertFile({
-          id,
-          meeting_id: meeting.id,
-          category: bucket,
-          name,
-          sort_order: store.nextSort(meeting.id, bucket),
-          rel_path: rel,
-          size: bytes.length,
-          sha256: sha256(bytes),
-          created_at: stamp,
-          updated_at: stamp,
-        });
-        if (bucket === '별첨') sortUploadedAttachments(store, meeting.id);
-      });
-      store.putSetting('treeRefreshAt', stamp);
-      sendJson(res, 200, { ok: true, data: { id, name, path: rel } });
+      const prepared = await prepareMaterial(req, res, converter, conversionTimeoutMs);
+      const saved = saveMaterial(root, store, meeting, bucket, prepared);
+      sendJson(res, 200, { ok: true, data: saved });
       return;
     }
     const replaceMatch = pathname.match(/^\/admin\/files\/([A-Za-z0-9_-]+)\/replace$/);
@@ -969,18 +1091,11 @@ async function handle(req, res, root, store) {
       requireAdmin(store, req);
       const file = store.file(replaceMatch[1]);
       if (!file || file.deleted) fail(404, 'NOT_FOUND', '파일을 찾을 수 없습니다.');
-      const bytes = await readBody(req, MAX_PDF_BYTES);
-      assertPdf(bytes);
-      const name = req.headers['x-file-name'] ? safePdfName(req.headers['x-file-name']) : file.name;
       const meeting = store.meeting(file.meeting_id);
-      const rel = storedPath(meeting.folder_date, file.category, name);
-      const previous = readOriginal(root, file.rel_path);
-      writeOriginal(root, rel, bytes);
-      if (previous && previous.full !== resolveInside(root, rel)) fs.rmSync(previous.full, { force: true });
-      const stamp = nowIso();
-      store.updateFileBytes(file.id, { name, relPath: rel, size: bytes.length, sha256: sha256(bytes), updatedAt: stamp });
-      store.putSetting('treeRefreshAt', stamp);
-      sendJson(res, 200, { ok: true, data: { id: file.id, name } });
+      if (!meeting || meeting.hidden) fail(404, 'NOT_FOUND', '회의를 찾을 수 없습니다.');
+      const prepared = await prepareMaterial(req, res, converter, conversionTimeoutMs, file.name);
+      const saved = saveMaterial(root, store, meeting, file.category, prepared, file);
+      sendJson(res, 200, { ok: true, data: saved });
       return;
     }
     if (req.method === 'POST' && pathname === '/admin/folders/delete') {
@@ -991,28 +1106,33 @@ async function handle(req, res, root, store) {
       const targets = store.meetings().filter((meeting) => meeting.date_key === meta.dateKey);
       if (!targets.length) fail(404, 'NOT_FOUND', '자료 폴더를 찾을 수 없습니다.');
       const stamp = nowIso();
-      for (const meeting of targets) {
-        for (const file of store.filesFor(meeting.id)) {
-          const stored = readOriginal(root, file.rel_path);
-          if (stored) {
-            const trash = resolveInside(root, `.trash/${file.id}.pdf`);
-            if (trash) {
-              fs.mkdirSync(path.dirname(trash), { recursive: true });
-              fs.renameSync(stored.full, trash);
-            }
-          }
-          store.markFileDeleted(file.id, stamp);
-        }
-        store.hideMeeting(meeting.id, stamp);
-      }
-      const dir = resolveInside(root, meta.folderDate);
-      if (dir) fs.rmSync(dir, { recursive: true, force: true });
       const clearedSchedule = store.setting('meetingDate', '') === meta.dateKey;
-      if (clearedSchedule) {
-        store.putSetting('meetingDate', '');
-        store.putSetting('meetingTime', '');
-      }
-      store.putSetting('treeRefreshAt', stamp);
+      store.tx(() => {
+        for (const meeting of targets) {
+          for (const file of store.filesFor(meeting.id)) {
+            const stored = readOriginal(root, file.content_path || file.rel_path);
+            if (stored) {
+              writeOriginal(root, `.trash/${file.id}.pdf`, stored.bytes);
+              // A legacy alias may be removed with its date folder below.
+              if (!file.content_path) store.db.prepare('UPDATE files SET content_path = ? WHERE id = ?').run(`.trash/${file.id}.pdf`, file.id);
+            }
+            store.markFileDeleted(file.id, stamp);
+          }
+          store.hideMeeting(meeting.id, stamp);
+        }
+        if (clearedSchedule) {
+          store.putSetting('meetingDate', '');
+          store.putSetting('meetingTime', '');
+        }
+        store.putSetting('treeRefreshAt', stamp);
+      });
+      // This cleanup also holds the writer lock used by server/backup.mjs.
+      try {
+        store.tx(() => {
+          const dir = resolveInside(root, meta.folderDate);
+          if (dir) fs.rmSync(dir, { recursive: true, force: true });
+        });
+      } catch { /* hidden folder stays excluded; retrying cleanup is safe */ }
       sendJson(res, 200, {
         ok: true,
         data: { folderDate: meta.folderDate, dateKey: meta.dateKey, clearedSchedule, memosKept: true },
@@ -1024,15 +1144,13 @@ async function handle(req, res, root, store) {
       requireAdmin(store, req);
       const file = store.file(deleteMatch[1]);
       if (!file || file.deleted) fail(404, 'NOT_FOUND', '파일을 찾을 수 없습니다.');
-      const stored = readOriginal(root, file.rel_path);
-      if (stored) {
-        const trash = resolveInside(root, `.trash/${file.id}.pdf`);
-        fs.mkdirSync(path.dirname(trash), { recursive: true });
-        fs.renameSync(stored.full, trash);
-      }
       const stamp = nowIso();
-      store.markFileDeleted(file.id, stamp);
-      store.putSetting('treeRefreshAt', stamp);
+      store.tx(() => {
+        const stored = readOriginal(root, file.content_path || file.rel_path);
+        if (stored) writeOriginal(root, `.trash/${file.id}.pdf`, stored.bytes);
+        store.markFileDeleted(file.id, stamp);
+        store.putSetting('treeRefreshAt', stamp);
+      });
       sendJson(res, 200, { ok: true, data: { id: file.id, memosKept: true } });
       return;
     }
@@ -1089,7 +1207,11 @@ async function handle(req, res, root, store) {
     }
     sendJson(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: '요청을 찾을 수 없습니다.' } });
   } catch (error) {
-    if (res.headersSent) return;
+    if (res.headersSent || res.destroyed) return;
+    if (error.errcode === 5 || error.errcode === 6) {
+      sendJson(res, 503, { ok: false, error: { code: 'SERVER_BUSY', message: '서버에서 자료를 정리하거나 백업하고 있습니다. 잠시 후 다시 시도해 주세요.' } });
+      return;
+    }
     const status = error.status || 500;
     sendJson(res, status, { ok: false, error: { code: error.code || 'INTERNAL', message: status === 500 ? '서버 오류' : error.message || '서버 오류' } });
   }

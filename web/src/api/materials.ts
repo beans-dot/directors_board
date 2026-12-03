@@ -218,7 +218,7 @@ export async function saveMaterialMeeting(payload: {
   return readJson(response);
 }
 
-export async function uploadMaterialPdf(
+export async function uploadMaterialFile(
   file: File,
   meetingId: string,
   category: string,
@@ -229,7 +229,7 @@ export async function uploadMaterialPdf(
       method: 'POST',
       credentials: 'include',
       headers: requestHeaders({
-        'Content-Type': 'application/pdf',
+        'Content-Type': file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : 'application/octet-stream'),
         'X-Category': encodeURIComponent(category),
         'X-File-Name': encodeURIComponent(file.name),
       }),
@@ -241,18 +241,26 @@ export async function uploadMaterialPdf(
   await readJson(response);
 }
 
-export async function replaceMaterialPdf(file: File, fileId: string): Promise<void> {
-  const response = await fetch(`${BASE}/admin/files/${encodeURIComponent(fileId)}/replace`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: requestHeaders({
-      'Content-Type': 'application/pdf',
-      'X-File-Name': encodeURIComponent(file.name),
-    }),
-    body: file,
-  });
+export async function replaceMaterialFile(file: File, fileId: string): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}/admin/files/${encodeURIComponent(fileId)}/replace`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: requestHeaders({
+        'Content-Type': file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : 'application/octet-stream'),
+        'X-File-Name': encodeURIComponent(file.name),
+      }),
+      body: file,
+    });
+  } catch {
+    throw new Error('자료 서버에 연결하지 못했습니다.');
+  }
   await readJson(response);
 }
+
+export const uploadMaterialPdf = uploadMaterialFile;
+export const replaceMaterialPdf = replaceMaterialFile;
 
 export async function deleteMaterialFolder(dateKey: string): Promise<{
   folderDate: string;
@@ -462,6 +470,28 @@ export async function downloadServerFile(fileId: string, fallbackName: string): 
       .then((json: ApiFail) => json.error?.message)
       .catch(() => '');
     throw new Error(message || '자료를 내려받지 못했습니다.');
+  }
+  saveBlob(
+    await response.blob(),
+    filenameFromDisposition(response.headers.get('Content-Disposition'), fallbackName),
+  );
+}
+
+export async function downloadOriginalFile(fileId: string, fallbackName: string): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}/download/original?id=${encodeURIComponent(fileId)}`, {
+      credentials: 'include',
+    });
+  } catch {
+    throw new Error('원본을 내려받지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.');
+  }
+  if (!response.ok) {
+    const message = await response
+      .json()
+      .then((json: ApiFail) => json.error?.message)
+      .catch(() => '');
+    throw new Error(message || '원본을 내려받지 못했습니다.');
   }
   saveBlob(
     await response.blob(),
