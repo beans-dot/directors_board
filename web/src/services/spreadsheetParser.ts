@@ -29,5 +29,13 @@ export async function parseSpreadsheet(bytes: Uint8Array) {
     cellFormula: false, cellHTML: false, cellStyles: false, cellNF: false,
     cellDates: false, cellText: true, bookVBA: false, bookDeps: false,
   });
-  return createSpreadsheetModel(workbook as unknown as ParsedWorkbook);
+  const parsed = workbook as unknown as ParsedWorkbook;
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
+    const { applyXlsxStyles } = await import('./xlsxStyles');
+    applyXlsxStyles(bytes, parsed);
+  } else {
+    const { applyXlsStyles } = await import('./xlsStyles');
+    applyXlsStyles(bytes, parsed);
+  }
+  return createSpreadsheetModel(parsed);
 }

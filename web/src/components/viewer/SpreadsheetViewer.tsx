@@ -113,11 +113,13 @@ export function SpreadsheetViewer({ file }: { file: DriveNode }) {
       <header className="spreadsheet-head">
         <strong title={file.name}>{file.name}</strong>
         <span className="spreadsheet-readonly">읽기 전용</span>
-        <OriginalDownloadButton file={file} />
       </header>
       <div className="spreadsheet-notice">
-        <p>엑셀 자료는 화면에서 메모·필기를 지원하지 않습니다. 원본을 내려받아 작성하세요.</p>
-        <p>간단한 표 미리보기입니다. 수식은 저장된 계산값만 표시하며 차트·이미지·일부 서식과 긴 셀의 전체 내용은 원본에서 확인하세요.</p>
+        <OriginalDownloadButton file={file} />
+        <div className="spreadsheet-notice-copy">
+          <p>엑셀 자료는 화면에서 메모·필기를 지원하지 않습니다. 원본을 내려받아 작성하세요.</p>
+          <p>셀 배경·글자색·굵게·기울임을 표시합니다. 수식은 저장된 계산값만 표시하며 차트·이미지·기타 서식과 긴 셀의 전체 내용은 원본에서 확인하세요.</p>
+        </div>
       </div>
       {loading && <div className="empty" role="status"><Spinner /> 엑셀 자료를 읽는 중…</div>}
       {error && <div className="spreadsheet-error" role="alert"><p>{error}</p><button className="btn btn-line btn-sm" onClick={() => setRetry((value) => value + 1)} type="button">다시 열기</button></div>}
@@ -148,7 +150,17 @@ export function SpreadsheetViewer({ file }: { file: DriveNode }) {
           {page && (page.cells.length === 0 || page.cells[0]?.length === 0) && <div className="empty">빈 시트입니다.</div>}
           {page && page.cells.length > 0 && page.cells[0].length > 0 && <table className="spreadsheet-grid" aria-label={`${info.name} 표`} role="grid" aria-readonly="true">
             <thead><tr><th aria-label="행 번호" />{page.cells[0].map((_, index) => <th key={index} scope="col">{spreadsheetColumnName(page.column + index)}</th>)}</tr></thead>
-            <tbody>{page.cells.map((cells, r) => <tr key={r}><th scope="row">{page.row + r + 1}</th>{cells.map((cell, c) => cell.covered ? null : <td key={c} rowSpan={cell.rowSpan} colSpan={cell.colSpan} className={hit?.row === page.row + r && hit.column === page.column + c ? 'spreadsheet-hit' : undefined}><span className="spreadsheet-cell" title={cell.text}>{cell.text}</span></td>)}</tr>)}</tbody>
+            <tbody>{page.cells.map((cells, r) => <tr key={r}><th scope="row">{page.row + r + 1}</th>{cells.map((cell, c) => {
+              if (cell.covered) return null;
+              const highlighted = hit?.row === page.row + r && hit.column === page.column + c;
+              return <td key={c} rowSpan={cell.rowSpan} colSpan={cell.colSpan} className={highlighted ? 'spreadsheet-hit' : undefined} style={{ backgroundColor: highlighted ? undefined : cell.style?.backgroundColor }}>
+                <span className="spreadsheet-cell" title={cell.text} style={{
+                  color: highlighted ? '#1f2937' : cell.style?.color,
+                  fontWeight: cell.style?.bold === undefined ? undefined : cell.style.bold ? 700 : 400,
+                  fontStyle: cell.style?.italic === undefined ? undefined : cell.style.italic ? 'italic' : 'normal',
+                }}>{cell.text}</span>
+              </td>;
+            })}</tr>)}</tbody>
           </table>}
         </div>
       </>}

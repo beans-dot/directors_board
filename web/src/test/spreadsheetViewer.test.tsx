@@ -18,7 +18,14 @@ vi.mock('../services/spreadsheetSession', () => ({ createSpreadsheetSession: vi.
 const file: DriveNode = { id: 'excel-1', name: '회의자료.xlsx', kind: 'file', isPdf: false, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', path: '26.12.04./본문/회의자료.xlsx' };
 function session(): SpreadsheetSession {
   const model = createSpreadsheetModel({ SheetNames: ['첫째', '둘째'], Sheets: {
-    첫째: { '!ref': 'A1:B201', A1: { v: '<img src=x onerror=alert(1)>' }, A101: { v: '다음 페이지' }, B151: { v: '찾을 예산' } },
+    첫째: {
+      '!ref': 'A1:B201',
+      A1: { v: '<img src=x onerror=alert(1)>', previewStyle: { backgroundColor: '#DDEEFF', color: '#123456', bold: true, italic: true } },
+      B1: { previewStyle: { backgroundColor: '#DDEEFF' } },
+      B2: { v: '보통 글씨', previewStyle: { bold: false, italic: false } },
+      A101: { v: '다음 페이지' },
+      B151: { v: '찾을 예산', previewStyle: { backgroundColor: '#102030', color: '#FFFFFF', bold: false, italic: false } },
+    },
     둘째: { '!ref': 'A1:A1', A1: { v: '다른 시트' } },
   } });
   return {
@@ -64,6 +71,54 @@ describe('browser spreadsheet viewer', () => {
     fireEvent.click(screen.getByRole('tab', { name: '둘째' }));
     await screen.findByText('다른 시트');
     expect(screen.getByRole('tab', { name: '둘째' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('places original download first in the notice before the explanatory text', async () => {
+    render(<SpreadsheetViewer file={file} />);
+    await screen.findByRole('grid');
+    const button = screen.getByRole('button', { name: 'XLSX 형태로 다운받기' });
+    const notice = button.closest('.spreadsheet-notice');
+    expect(notice?.firstElementChild).toBe(button);
+    expect(button.closest('.spreadsheet-head')).toBeNull();
+    expect(notice?.querySelector('.spreadsheet-notice-copy')).toBeTruthy();
+  });
+
+  it('renders background and text styling with the existing font, including colored empty cells', async () => {
+    render(<SpreadsheetViewer file={file} />);
+    const grid = await screen.findByRole('grid');
+    const text = screen.getByText('<img src=x onerror=alert(1)>');
+    const cell = text.closest('td')!;
+    expect(cell.style.backgroundColor).toBe('rgb(221, 238, 255)');
+    expect(text.style.color).toBe('rgb(18, 52, 86)');
+    expect(text.style.fontWeight).toBe('700');
+    expect(text.style.fontStyle).toBe('italic');
+    expect(text.style.fontFamily).toBe('');
+    const empty = grid.querySelector('tbody tr td:nth-of-type(2)') as HTMLTableCellElement;
+    expect(empty.textContent).toBe('');
+    expect(empty.style.backgroundColor).toBe('rgb(221, 238, 255)');
+    const normal = screen.getByText('보통 글씨');
+    expect(normal.style.fontWeight).toBe('400');
+    expect(normal.style.fontStyle).toBe('normal');
+    expect(grid.querySelector('img')).toBeNull();
+  });
+
+  it('prioritizes search highlighting and restores the original cell colors when search is cleared', async () => {
+    render(<SpreadsheetViewer file={file} />);
+    await screen.findByRole('grid');
+    fireEvent.click(screen.getByRole('button', { name: '다음 행' }));
+    const text = await screen.findByText('찾을 예산');
+    expect(text.closest('td')?.style.backgroundColor).toBe('rgb(16, 32, 48)');
+    expect(text.style.color).toBe('rgb(255, 255, 255)');
+    fireEvent.change(screen.getByLabelText('현재 시트에서 찾기'), { target: { value: '예산' } });
+    fireEvent.click(screen.getByRole('button', { name: '찾기' }));
+    await screen.findByText('B151 셀을 찾았습니다.');
+    expect(text.closest('td')?.className).toBe('spreadsheet-hit');
+    expect(text.closest('td')?.style.backgroundColor).toBe('');
+    expect(text.style.color).toBe('rgb(31, 41, 55)');
+    fireEvent.change(screen.getByLabelText('현재 시트에서 찾기'), { target: { value: '' } });
+    expect(text.closest('td')?.className).toBe('');
+    expect(text.closest('td')?.style.backgroundColor).toBe('rgb(16, 32, 48)');
+    expect(text.style.color).toBe('rgb(255, 255, 255)');
   });
 
   it('keeps original download available after a fetch failure and retries the preview', async () => {
