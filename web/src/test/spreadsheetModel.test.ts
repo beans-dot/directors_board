@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { zipSync } from 'fflate';
+import { unzipSync, zipSync } from 'fflate';
 import * as XLSX from 'xlsx';
 import { createSpreadsheetModel, SHEET_MAX_COLUMNS, SHEET_MAX_ROWS, SHEET_PAGE_COLUMNS, SHEET_PAGE_ROWS, spreadsheetColumnName } from '../domain/spreadsheet';
 import { parseSpreadsheet } from '../services/spreadsheetParser';
@@ -53,6 +53,29 @@ describe('bounded spreadsheet model', () => {
 });
 
 describe('actual SheetJS read-only parser', () => {
+  function workbookWithZipEntries(total: number) {
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['한글 회의 안건']]), '기획');
+    const parts = unzipSync(new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' })));
+    const initialCount = Object.keys(parts).length;
+    for (let index = initialCount; index < total; index += 1) parts[`custom/preview-part-${index}.bin`] = new Uint8Array();
+    const bytes = zipSync(parts, { level: 0 });
+    expect(Object.keys(unzipSync(bytes))).toHaveLength(total);
+    return bytes;
+  }
+
+  it('reads a valid Korean workbook containing exactly 20,000 ZIP entries', async () => {
+    const model = await parseSpreadsheet(workbookWithZipEntries(20_000));
+    expect(model.info.sheets[0].name).toBe('기획');
+    expect(model.page(0, 0, 0).cells[0][0].text).toBe('한글 회의 안건');
+  });
+
+  it('reports the ZIP entry-count limit clearly when a valid workbook contains 20,001 entries', async () => {
+    await expect(parseSpreadsheet(workbookWithZipEntries(20_001))).rejects.toThrow(
+      '문서 내부 파일 항목이 20,000개를 초과해 미리보기를 열 수 없습니다. 원본을 내려받아 확인해 주세요.',
+    );
+  });
+
   it.each(['xlsx', 'biff8'] as const)('reads Korean %s bytes and cached formula values', async (bookType) => {
     XLSX.set_cptable(await import('xlsx/dist/cpexcel.full.mjs'));
     const workbook = XLSX.utils.book_new();
