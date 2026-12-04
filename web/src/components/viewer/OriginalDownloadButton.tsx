@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { downloadOriginalFile } from '../../api/materials';
 import type { DriveNode } from '../../api/types';
-import { collectPdfs } from '../../domain/paths';
+import { collectMaterials } from '../../domain/paths';
+import { isSpreadsheet } from '../../domain/materialFormats';
 import { messageOf } from '../../services/runtime';
 import { useApp } from '../../state/app';
 import { useTree } from '../../state/tree';
@@ -12,9 +13,10 @@ export function OriginalDownloadButton({ file }: { file: DriveNode }) {
   const folders = useTree((state) => state.folders);
   const [busyId, setBusyId] = useState<string | null>(null);
   // A replacement can remove the source even while its PDF is still open.
-  const current = folders.flatMap(collectPdfs).find((node) => node.id === file.id) || file;
-  const extension = current.originalExtension?.toLowerCase();
-  const originalName = current.originalName;
+  const current = folders.flatMap(collectMaterials).find((node) => node.id === file.id) || file;
+  const spreadsheet = isSpreadsheet(current);
+  const extension = spreadsheet ? current.name.split('.').pop()?.toLowerCase() : current.originalExtension?.toLowerCase();
+  const originalName = spreadsheet ? current.name : current.originalName;
   if (!originalName || !extension || !SOURCE_EXTENSIONS.has(extension)) return null;
   const busy = busyId === current.id;
 

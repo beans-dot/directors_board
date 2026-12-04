@@ -413,6 +413,66 @@ export async function materialFile(fileId: string): Promise<FilePayload> {
   };
 }
 
+/** Excel documents are original bytes, and never enter the PDF cache or parser. */
+export async function fetchMaterialDocument(fileId: string, signal?: AbortSignal): Promise<Uint8Array> {
+  const controller = new AbortController();
+  const limit = 30 * 1024 * 1024;
+  let response: Response | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let timedOut = false;
+  let userMessage = '';
+  const abort = () => {
+    controller.abort(signal?.reason || new DOMException('자료 받기가 취소되었습니다.', 'AbortError'));
+    void (reader ? reader.cancel() : response?.body?.cancel())?.catch(() => undefined);
+  };
+  const timer = setTimeout(() => { timedOut = true; abort(); }, 45_000);
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) abort();
+  const fail = (message: string): never => { userMessage = message; throw new Error(message); };
+  try {
+    response = await fetch(`${BASE}/file?id=${encodeURIComponent(fileId)}`, { credentials: 'include', signal: controller.signal });
+    if (controller.signal.aborted) throw controller.signal.reason;
+    if (!response.ok) {
+      const message = await response.json().then((json: ApiFail) => json.error?.message).catch(() => '');
+      fail(message || '엑셀 자료를 받지 못했습니다.');
+    }
+    if (Number(response.headers.get('Content-Length')) > limit) {
+      void response.body?.cancel().catch(() => undefined);
+      fail('30MB를 초과하는 엑셀 자료는 미리볼 수 없습니다.');
+    }
+    if (!response.body) fail('엑셀 자료가 비어 있습니다. 원본을 확인해 주세요.');
+    reader = response.body!.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (controller.signal.aborted) throw controller.signal.reason;
+      if (done) break;
+      if (!value?.byteLength) continue;
+      total += value.byteLength;
+      if (total > limit) {
+        void reader.cancel().catch(() => undefined);
+        fail('30MB를 초과하는 엑셀 자료는 미리볼 수 없습니다.');
+      }
+      chunks.push(value);
+    }
+    if (total === 0) fail('엑셀 자료가 비어 있습니다. 원본을 확인해 주세요.');
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    return bytes;
+  } catch (error) {
+    if (timedOut) throw new Error('엑셀 자료를 받는 시간이 초과되었습니다. 다시 열기를 누르거나 원본을 내려받아 확인해 주세요.');
+    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new DOMException('자료 받기가 취소되었습니다.', 'AbortError');
+    if (userMessage) throw error;
+    throw new Error('엑셀 자료를 받지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.');
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+    reader?.releaseLock();
+  }
+}
+
 export async function listServerMemos(fileId: string): Promise<Annotation[]> {
   const response = await fetch(`${BASE}/memos?fileId=${encodeURIComponent(fileId)}`, {
     credentials: 'include',

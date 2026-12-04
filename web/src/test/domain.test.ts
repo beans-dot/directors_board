@@ -702,7 +702,7 @@ describe('meeting tree order', () => {
     expect(sorted.children?.map((child) => child.name)).toEqual(['보직회의 자료.pdf']);
   });
 
-  it('hides hwp and spreadsheets in 본문 and 별첨', () => {
+  it('keeps spreadsheets and hides HWP or unsupported files throughout meeting folders', () => {
     const other = (id: string, name: string, path: string): DriveNode => ({
       id,
       name,
@@ -721,13 +721,13 @@ describe('meeting tree order', () => {
           other('sheet', '예산.xlsx', '26.10.30./별첨/예산.xlsx'),
           file('plan', '가.pdf', '26.10.30./별첨/가.pdf'),
         ]),
-        folder('rule', '규정', [other('doc', '학칙.hwp', '26.10.30./규정/학칙.hwp')]),
+        folder('rule', '규정', [other('doc', '학칙.hwp', '26.10.30./규정/학칙.hwp'), other('docx', '규정.docx', '26.10.30./규정/규정.docx')]),
         other('loose', '메모.xlsx', '26.10.30./메모.xlsx'),
       ]),
     ]);
-    expect(sorted.children?.map((child) => child.name)).toEqual(['본문', '별첨']);
+    expect(sorted.children?.map((child) => child.name)).toEqual(['본문', '별첨', '메모.xlsx']);
     expect(sorted.children?.[0].children?.map((child) => child.name)).toEqual(['보직회의자료.pdf']);
-    expect(sorted.children?.[1].children?.map((child) => child.name)).toEqual(['가.pdf']);
+    expect(sorted.children?.[1].children?.map((child) => child.name)).toEqual(['가.pdf', '예산.xlsx']);
   });
 });
 

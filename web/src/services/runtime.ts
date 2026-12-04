@@ -30,7 +30,8 @@ import { preloadStaggerMs } from '../domain/meetingRefresh';
 import { REMOTE_REFRESH_POLL_MS, remoteRefreshAction, remoteRefreshNotice } from '../domain/remoteRefresh';
 import { normalizeChangeNotices, showFileChangeAlert } from '../domain/changeNotice';
 import { pdfBytesCurrent } from '../domain/pdfVersion';
-import { preloadPdfNodes, topFolderOf } from '../domain/paths';
+import { collectMaterials, collectPdfs, preloadPdfNodes, topFolderOf } from '../domain/paths';
+import { isSpreadsheet } from '../domain/materialFormats';
 import { sortDriveTree } from '../domain/sort';
 import { dateKeyToFolderDate, todayFolderDate } from '../domain/folderDate';
 import { asAdminAccount } from '../domain/account';
@@ -118,6 +119,9 @@ async function forgetPending(id: string): Promise<void> {
 async function pushMemo(id: string, force = false, quiet = false): Promise<'ok' | 'conflict' | 'missing' | 'error'> {
   const ann = (await listAllAnnotations()).find((item) => item.id === id);
   if (!ann) return 'missing';
+  // PDF notes stay stored when the same material is replaced by an Excel file.
+  const currentFile = useTree.getState().folders.flatMap(collectMaterials).find((file) => file.id === ann.driveFileId);
+  if (currentFile && !currentFile.isPdf) return 'ok';
   useApp.getState().patch({ memoSyncText: '메모를 저장하는 중' });
   try {
     const saved = await putServerMemo(ann, force);
@@ -166,7 +170,8 @@ export async function syncMemosBeforeDownload(fileId?: string): Promise<void> {
 }
 
 export async function downloadOpenFile(fileId: string, fallbackName: string): Promise<void> {
-  await syncMemosBeforeDownload(fileId);
+  const current = useTree.getState().folders.flatMap(collectMaterials).find((file) => file.id === fileId);
+  if (!current || current.isPdf) await syncMemosBeforeDownload(fileId);
   await downloadServerFile(fileId, fallbackName);
 }
 
@@ -520,10 +525,12 @@ async function applyReplacements(
 ): Promise<void> {
   const prevFiles = new Map(flattenFiles(previous).map((file) => [file.id, file]));
   const nextFiles = new Map(flattenFiles(next).map((file) => [file.id, file]));
+  const previousPdfs = new Set(previous.flatMap(collectPdfs).map((file) => file.id));
+  const nextPdfs = new Set(next.flatMap(collectPdfs).map((file) => file.id));
   for (const change of replaced) {
     const before = prevFiles.get(change.previousId);
     const after = nextFiles.get(change.nextId);
-    if (!before || !after) continue;
+    if (!before || !after || !previousPdfs.has(before.id) || !nextPdfs.has(after.id)) continue;
     const local = await getFile(change.previousId);
     const anns = await listAnnotationsByFile(change.previousId);
     const moved = migrateAnnotations({
@@ -658,6 +665,31 @@ async function rememberOpened(node: DriveNode): Promise<void> {
   await track('열람', node.path.split('/')[0], node.path);
 }
 
+export async function openMaterial(node: DriveNode): Promise<void> {
+  if (node.isPdf) return openPdf(node);
+  if (!isSpreadsheet(node)) return;
+  const token = ++openToken;
+  try {
+    await commitOpenMemo();
+    if (token !== openToken) return;
+    const previous = useViewer.getState().doc;
+    useViewer.getState().patch({
+      file: node, doc: null, local: null, page: 1, pageCount: 0, loading: false,
+      readOnly: true, viewingKey: '', tool: 'select', findOpen: false,
+      findQuery: '', findHitQuery: '', findHits: [], findIndex: -1, findTick: 0,
+    });
+    closeSidePdf();
+    useSplit.getState().patch({ open: false });
+    useMemoStore.getState().patch({ activeId: null, editorId: null });
+    useTree.getState().patch({ selectedId: node.id });
+    useApp.getState().patch({ drawerOpen: false, memoOpen: false });
+    releaseDoc(previous);
+    await rememberOpened(node);
+  } catch (error) {
+    if (token === openToken) useApp.getState().toast(messageOf(error));
+  }
+}
+
 export async function openPdf(node: DriveNode, readOnly = false, page = 1): Promise<void> {
   if (!node.isPdf) return;
   const token = ++openToken;
@@ -785,11 +817,12 @@ export async function openStoredVersion(blobKey: string): Promise<void> {
   const { file, local } = useViewer.getState();
   if (!file?.isPdf || !local) return;
   const fileId = file.id;
+  const token = ++openToken;
   try {
     const bytes = blobKey ? await bytesForVersion(local, blobKey) : await ensurePdf(file);
-    if (!bytes || useViewer.getState().file?.id !== fileId) return;
+    if (!bytes || token !== openToken || useViewer.getState().file?.id !== fileId || !useViewer.getState().file?.isPdf) return;
     const doc = await openPdfDocument(bytes);
-    if (useViewer.getState().file?.id !== fileId) return;
+    if (token !== openToken || useViewer.getState().file?.id !== fileId || !useViewer.getState().file?.isPdf) { releaseDoc(doc); return; }
     useViewer.getState().patch({
       doc,
       page: 1,
@@ -799,7 +832,7 @@ export async function openStoredVersion(blobKey: string): Promise<void> {
       loading: false,
     });
   } catch (error) {
-    if (useViewer.getState().file?.id === fileId) useApp.getState().toast(messageOf(error));
+    if (token === openToken && useViewer.getState().file?.id === fileId) useApp.getState().toast(messageOf(error));
   }
 }
 
@@ -815,6 +848,7 @@ async function bytesForVersion(local: LocalFile, blobKey: string): Promise<Uint8
 }
 
 export function ensurePdf(node: DriveNode): Promise<Uint8Array> {
+  if (!node.isPdf) return Promise.reject(new Error('PDF 자료만 PDF 뷰어에서 열 수 있습니다.'));
   const existing = pdfInflight.get(node.id);
   if (existing) return existing;
   const job = loadPdf(node);

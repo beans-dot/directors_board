@@ -1,7 +1,8 @@
 import type { DriveNode } from '../../api/types';
 import { showFileChangeAlert } from '../../domain/changeNotice';
 import { countActiveByFile } from '../../db/annotations';
-import { openPdf } from '../../services/runtime';
+import { openMaterial } from '../../services/runtime';
+import { isSupportedMaterial } from '../../domain/materialFormats';
 import { beginPdfDrag, endPdfDrag, pdfDragPayload, PDF_DRAG_MIME } from '../../domain/pdfDrag';
 import { useApp } from '../../state/app';
 import { useTree } from '../../state/tree';
@@ -29,7 +30,7 @@ export function TreeNode({ node, depth }: { node: DriveNode; depth: number }) {
     };
   }, [node.id, node.kind, node.isPdf, localVersion]);
 
-  if (node.kind === 'file' && !node.isPdf) return null;
+  if (node.kind === 'file' && !isSupportedMaterial(node)) return null;
 
   const rowStyle = { '--depth': depth } as CSSProperties;
 
@@ -67,19 +68,18 @@ export function TreeNode({ node, depth }: { node: DriveNode; depth: number }) {
   }
 
   const label = node.name.replace(/\.pdf$/i, '');
-  const hasMeta = memos > 0 || (isNew && !seen) || (isAdmin && replaced);
+  const hasMeta = (node.isPdf && memos > 0) || (isNew && !seen) || (isAdmin && replaced);
 
   return (
     <div className={`tree-file-row${selected ? ' on' : ''}`}>
       <button
-        className={`tree-file ${selected ? 'on' : ''} ${node.isPdf ? '' : 'dim'}`}
+        className={`tree-file ${selected ? 'on' : ''}`}
         type="button"
         style={rowStyle}
         draggable={node.isPdf}
-        title={node.isPdf ? label : 'PDF만 열람 가능'}
+        title={label}
         onClick={() => {
-          if (!node.isPdf) return;
-          void openPdf(node);
+          void openMaterial(node);
         }}
         onDragStart={(event) => {
           if (!node.isPdf) return;
@@ -93,7 +93,7 @@ export function TreeNode({ node, depth }: { node: DriveNode; depth: number }) {
         <FileMark />
         <span className="tree-label">{label}</span>
         {hasMeta && <span className="tree-meta">
-          {memos > 0 && <span>✎{memos}</span>}
+          {node.isPdf && memos > 0 && <span>✎{memos}</span>}
           {isNew && !seen && <Badge>새 자료</Badge>}
           {isAdmin && replaced && <Badge tone="warn">바뀜</Badge>}
         </span>}

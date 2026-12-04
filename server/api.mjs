@@ -8,8 +8,7 @@ import { composePdf, contentDisposition, zipPdfs } from './composePdf.mjs';
 import { autoMeetingPlan, nextFixedMeetingDate, todayKey, weekdayKey } from './holiday.mjs';
 import { BUCKETS, defaultDbPath, defaultMaterialsDir, ensureRoot, parseDateKey, parseFolderName, resolveInside } from './materials.mjs';
 import { manualOrderKey, preserveExistingOrder, sortUploadedAttachments } from './fileOrder.mjs';
-import { documentMime, MAX_UPLOAD_BYTES, uploadName, validateUpload, validateConvertedPdf } from './documentFormats.mjs';
-import { createDocumentConverter } from './documentConverter.mjs';
+import { documentMime, isPdfName, isSpreadsheetName, MAX_UPLOAD_BYTES, uploadName, validateUpload } from './documentFormats.mjs';
 
 const SESSION_MS = 8 * 60 * 60 * 1000;
 const MEMO_TYPES = new Set(['pin', 'highlight', 'underline', 'ink']);
@@ -204,8 +203,8 @@ function fileNode(meeting, file) {
     id: file.id,
     name: file.name,
     kind: 'file',
-    mimeType: 'application/pdf',
-    isPdf: true,
+    mimeType: documentMime(file.name),
+    isPdf: isPdfName(file.name),
     modifiedTime: file.updated_at,
     md5Checksum: file.sha256,
     size: file.size,
@@ -215,6 +214,10 @@ function fileNode(meeting, file) {
 }
 
 function originalMetadata(file) {
+  if (isSpreadsheetName(file.name)) return {
+    originalName: file.name,
+    originalExtension: path.extname(file.name).slice(1).toLowerCase(),
+  };
   return file.original_name && file.original_path ? {
     originalName: file.original_name,
     originalExtension: path.extname(file.original_name).slice(1).toLowerCase(),
@@ -336,75 +339,40 @@ function fileVersion(file) {
   return JSON.stringify([file.updated_at, file.sha256, file.rel_path, file.content_path, file.original_path, file.deleted]);
 }
 
-async function prepareMaterial(req, res, converter, timeoutMs, fallbackName) {
+async function prepareMaterial(req, fallbackName) {
   const bytes = await readBody(req, MAX_UPLOAD_BYTES);
   const info = uploadName(req.headers['x-file-name'] || fallbackName);
   validateUpload(bytes, info.extension);
-  if (info.extension === 'pdf') return { ...info, pdf: bytes, original: null };
-  if (!converter) fail(503, 'CONVERTER_NOT_CONFIGURED', '문서 자동 변환 프로그램이 아직 연결되지 않았습니다. PDF로 저장한 파일을 올리거나 관리자에게 연결을 요청해 주세요.');
-  const controller = new AbortController();
-  let timer;
-  const disconnected = () => {
-    if (!res.writableFinished) controller.abort(Object.assign(new Error('업로드 연결이 종료되었습니다.'), { status: 499, code: 'UPLOAD_CANCELLED' }));
-  };
-  res.on('close', disconnected);
-  const deadline = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      const error = Object.assign(new Error('PDF 변환 시간이 초과되었습니다. 자료는 등록하지 않았습니다. 잠시 후 다시 시도해 주세요.'), { status: 504, code: 'CONVERSION_TIMEOUT' });
-      controller.abort(error);
-      reject(error);
-    }, timeoutMs);
-    timer.unref?.();
-  });
-  const cancelled = new Promise((_, reject) => {
-    controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
-  });
-  try {
-    const pdf = await Promise.race([
-      Promise.resolve().then(() => converter({ bytes, name: info.name, extension: info.extension, signal: controller.signal })).then(validateConvertedPdf),
-      deadline,
-      cancelled,
-    ]);
-    return { ...info, pdf, original: bytes };
-  } catch (error) {
-    if (['CONVERTER_NOT_CONFIGURED', 'CONVERTER_BUSY', 'CONVERSION_TIMEOUT', 'CONVERSION_FAILED', 'UPLOAD_CANCELLED'].includes(error.code)) throw error;
-    fail(422, 'CONVERSION_FAILED', 'PDF로 변환하지 못했습니다. 암호·손상 여부와 원본 파일을 확인한 뒤 다시 시도해 주세요.');
-  } finally {
-    clearTimeout(timer);
-    res.off('close', disconnected);
-  }
+  return { ...info, bytes };
 }
 
-// PDF and source use immutable generations. A single SQLite commit publishes
-// the matching pair; a failed conversion/write never replaces the active pair.
+// Keep immutable source files. Publish each new generation in one SQLite commit.
 function saveMaterial(root, store, meeting, bucket, prepared, expectedFile = null) {
   const id = expectedFile?.id || newId('f_');
-  const rel = storedPath(meeting.folder_date, bucket, prepared.pdfName);
+  const rel = storedPath(meeting.folder_date, bucket, prepared.name);
   const generation = crypto.randomBytes(16).toString('hex');
-  const contentPath = `.converted/${id}/${generation}.pdf`;
-  const originalPath = prepared.original ? `.originals/${id}/${generation}.${prepared.extension}` : '';
+  const contentPath = `.materials/${id}/${generation}.${prepared.extension}`;
+  const originalPath = isSpreadsheetName(prepared.name) ? contentPath : '';
   const written = [];
   try {
     store.tx(() => {
       const currentMeeting = store.meeting(meeting.id);
-      if (!currentMeeting || currentMeeting.hidden) fail(409, 'CONFLICT', '변환 중 자료 폴더가 삭제되었습니다. 목록을 새로고침해 주세요.');
+      if (!currentMeeting || currentMeeting.hidden) fail(409, 'CONFLICT', '업로드 중 자료 폴더가 삭제되었습니다. 목록을 새로고침해 주세요.');
       if (expectedFile) {
         const current = store.file(id);
-        if (!current || fileVersion(current) !== fileVersion(expectedFile)) fail(409, 'CONFLICT', '변환 중 다른 화면에서 자료를 변경했습니다. 목록을 새로고침한 뒤 다시 시도해 주세요.');
+        if (!current || fileVersion(current) !== fileVersion(expectedFile)) fail(409, 'CONFLICT', '업로드 중 다른 화면에서 자료를 변경했습니다. 목록을 새로고침한 뒤 다시 시도해 주세요.');
       }
       const collision = store.fileByPath(rel);
       if (collision && !collision.deleted && collision.id !== id) fail(409, 'CONFLICT', '같은 이름의 자료가 있습니다. 교체를 사용해 주세요.');
       store.retireDeletedPath(rel);
-      for (const [target, bytes] of [[contentPath || rel, prepared.pdf], ...(originalPath ? [[originalPath, prepared.original]] : [])]) {
-        writeOriginal(root, target, bytes);
-        written.push(target);
-      }
+      writeOriginal(root, contentPath, prepared.bytes);
+      written.push(contentPath);
       const stamp = nowIso();
       const fields = {
-        name: prepared.pdfName, relPath: rel, contentPath, originalPath,
+        name: prepared.name, relPath: rel, contentPath, originalPath,
         originalName: originalPath ? prepared.name : '',
-        originalSha256: originalPath ? sha256(prepared.original) : '',
-        size: prepared.pdf.length, sha256: sha256(prepared.pdf), updatedAt: stamp,
+        originalSha256: originalPath ? sha256(prepared.bytes) : '',
+        size: prepared.bytes.length, sha256: sha256(prepared.bytes), updatedAt: stamp,
       };
       if (expectedFile) {
         // Prevent a leftover legacy alias from being imported after a crash.
@@ -430,7 +398,7 @@ function saveMaterial(root, store, meeting, bucket, prepared, expectedFile = nul
   }
   // Retain published generations for in-flight downloads and coherent backups.
   // Legacy date-folder aliases are excluded from re-import by retiredPath above.
-  return { id, name: prepared.pdfName, path: rel, ...originalMetadata(store.file(id)) };
+  return { id, name: prepared.name, path: rel, ...originalMetadata(store.file(id)) };
 }
 
 function annotationOf(row, meeting, file) {
@@ -540,6 +508,7 @@ function sameMemo(row, ann) {
 function saveMemo(store, session, ann, force) {
   const file = store.file(ann.driveFileId);
   if (!file || file.deleted) fail(404, 'NOT_FOUND', '자료를 찾을 수 없습니다.');
+  if (!isPdfName(file.name)) fail(400, 'UNSUPPORTED_FILE_TYPE', '엑셀 자료는 메모·필기를 지원하지 않습니다. 원본을 내려받아 작성해 주세요.');
   const meeting = store.meeting(file.meeting_id);
   if (!meeting || meeting.hidden) fail(404, 'NOT_FOUND', '회의를 찾을 수 없습니다.');
   return store.tx(() => {
@@ -634,16 +603,20 @@ function importLegacy(store, root) {
         continue;
       }
       for (const file of files) {
-        if (!file.isFile() || !/\.pdf$/i.test(file.name)) continue;
+        if (!file.isFile() || !/\.(pdf|xls|xlsx)$/i.test(file.name)) continue;
         const rel = `${entry.name}/${bucket}/${file.name}`;
         if (store.fileByPath(rel) || store.setting(`retiredPath:${rel}`) === '1') continue;
+        const full = path.join(dir, file.name);
+        const bytes = fs.readFileSync(full);
+        if (!isPdfName(file.name)) {
+          try { validateUpload(bytes, path.extname(file.name).slice(1).toLowerCase()); }
+          catch { continue; }
+        }
         const id = `legacy_${parsed.dateKey}`;
         if (!store.meeting(id)) {
           const stamp = nowIso();
           store.insertMeeting({ id, dateKey: parsed.dateKey, folderDate: parsed.folderDate, time: '09:00', title: '', createdAt: stamp, updatedAt: stamp });
         }
-        const full = path.join(dir, file.name);
-        const bytes = fs.readFileSync(full);
         const stat = fs.statSync(full);
         store.insertFile({
           id: newId('f_'),
@@ -696,6 +669,7 @@ function runAuto(store, root) {
 async function composedFile(root, store, session, file, snapshot = null) {
   const stored = snapshot || readOriginal(root, file.content_path || file.rel_path);
   if (!stored) fail(404, 'NOT_FOUND', '원본 파일을 찾을 수 없습니다.');
+  if (!isPdfName(file.name)) return { bytes: stored.bytes, name: file.name };
   const meeting = store.meeting(file.meeting_id);
   const memos = store
     .memosFor(session.userId, file.id)
@@ -721,11 +695,8 @@ export function createApiServer(root, options = {}) {
   importLegacy(store, base);
   preserveExistingOrder(store);
   ensureDateFolders(store, base);
-  const converter = Object.hasOwn(options, 'convertDocument') ? options.convertDocument : createDocumentConverter();
-  const configuredTimeout = Number(options.conversionTimeoutMs ?? process.env.DEPTHM_CONVERTER_TIMEOUT_MS ?? 180_000);
-  const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 180_000;
   const server = http.createServer((req, res) => {
-    void handle(req, res, base, store, converter, timeoutMs);
+    void handle(req, res, base, store);
   });
   server.store = store;
   server.on('close', () => {
@@ -738,7 +709,7 @@ export function createApiServer(root, options = {}) {
   return server;
 }
 
-async function handle(req, res, root, store, converter, conversionTimeoutMs) {
+async function handle(req, res, root, store) {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   const pathname = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname;
   try {
@@ -833,7 +804,7 @@ async function handle(req, res, root, store, converter, conversionTimeoutMs) {
       }
       store.log({ userId: session.userId, name: session.name, position: session.position, action: '열람', target: file.name, at: nowIso() });
       res.writeHead(200, {
-        'Content-Type': 'application/pdf',
+        'Content-Type': documentMime(file.name),
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'X-File-Name': encodeURIComponent(file.name),
@@ -848,6 +819,7 @@ async function handle(req, res, root, store, converter, conversionTimeoutMs) {
       const session = sessionReady();
       const file = store.file(url.searchParams.get('fileId'));
       if (!file || file.deleted) fail(404, 'NOT_FOUND', '자료를 찾을 수 없습니다.');
+      if (!isPdfName(file.name)) fail(400, 'UNSUPPORTED_FILE_TYPE', '엑셀 자료는 메모·필기를 지원하지 않습니다. 원본을 내려받아 작성해 주세요.');
       const meeting = store.meeting(file.meeting_id);
       const rows = store.memosFor(session.userId, file.id).map((row) => annotationOf(row, meeting, file));
       sendJson(res, 200, { ok: true, data: { annotations: rows } });
@@ -871,7 +843,7 @@ async function handle(req, res, root, store, converter, conversionTimeoutMs) {
       if (!file || file.deleted) fail(404, 'NOT_FOUND', '파일을 찾을 수 없습니다.');
       const composed = await composedFile(root, store, session, file);
       res.writeHead(200, {
-        'Content-Type': 'application/pdf',
+        'Content-Type': documentMime(composed.name),
         'Cache-Control': 'no-store',
         'Content-Disposition': contentDisposition(composed.name),
       });
@@ -883,14 +855,18 @@ async function handle(req, res, root, store, converter, conversionTimeoutMs) {
       const file = store.file(url.searchParams.get('id'));
       const meeting = file && store.meeting(file.meeting_id);
       if (!file || file.deleted || !meeting || meeting.hidden) fail(404, 'NOT_FOUND', '파일을 찾을 수 없습니다.');
-      if (!file.original_path || !file.original_name) fail(404, 'ORIGINAL_NOT_FOUND', '별도로 보관된 원본 문서가 없습니다.');
-      const stored = readOriginal(root, file.original_path);
+      const spreadsheet = isSpreadsheetName(file.name);
+      const sourcePath = spreadsheet ? file.content_path || file.rel_path : file.original_path;
+      const sourceName = spreadsheet ? file.name : file.original_name;
+      const sourceHash = spreadsheet ? file.sha256 : file.original_sha256;
+      if (!sourcePath || !sourceName) fail(404, 'ORIGINAL_NOT_FOUND', '별도로 보관된 원본 문서가 없습니다.');
+      const stored = readOriginal(root, sourcePath);
       if (!stored) fail(404, 'ORIGINAL_NOT_FOUND', '보관된 원본 문서를 찾을 수 없습니다. 관리자에게 문의해 주세요.');
-      if (sha256(stored.bytes) !== file.original_sha256) fail(409, 'ORIGINAL_CHANGED', '보관된 원본 문서의 상태가 변경되었습니다. 관리자에게 문의해 주세요.');
+      if (sha256(stored.bytes) !== sourceHash) fail(409, 'ORIGINAL_CHANGED', '보관된 원본 문서의 상태가 변경되었습니다. 관리자에게 문의해 주세요.');
       res.writeHead(200, {
-        'Content-Type': documentMime(file.original_name),
+        'Content-Type': documentMime(sourceName),
         'Content-Length': String(stored.bytes.length),
-        'Content-Disposition': contentDisposition(file.original_name),
+        'Content-Disposition': contentDisposition(sourceName),
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
       });
@@ -901,7 +877,10 @@ async function handle(req, res, root, store, converter, conversionTimeoutMs) {
       const session = sessionReady();
       const meeting = store.meeting(url.searchParams.get('id'));
       if (!meeting || meeting.hidden) fail(404, 'NOT_FOUND', '회의를 찾을 수 없습니다.');
-      const files = store.filesFor(meeting.id);
+      // The UI groups meetings into one date folder. Download that whole folder.
+      const files = store.meetings()
+        .filter((item) => item.folder_date === meeting.folder_date)
+        .flatMap((item) => store.filesFor(item.id));
       // Read every source before awaiting PDF composition; admin changes must
       // not mix material generations in one download.
       const snapshots = files.map((file) => {
@@ -952,7 +931,6 @@ async function handle(req, res, root, store, converter, conversionTimeoutMs) {
           settings: {
             rootFolderSet: true,
             rootFolderName: 'materials',
-            documentConversionConfigured: typeof converter === 'function' && converter.configured !== false,
             senderEmail: '',
             aliases: [],
             mailFromName: '',
@@ -1081,7 +1059,7 @@ async function handle(req, res, root, store, converter, conversionTimeoutMs) {
         /* keep raw */
       }
       if (!BUCKETS.includes(bucket)) fail(400, 'INVALID_INPUT', '구분은 본문, 별첨, 규정 중 하나여야 합니다.');
-      const prepared = await prepareMaterial(req, res, converter, conversionTimeoutMs);
+      const prepared = await prepareMaterial(req);
       const saved = saveMaterial(root, store, meeting, bucket, prepared);
       sendJson(res, 200, { ok: true, data: saved });
       return;
@@ -1093,7 +1071,7 @@ async function handle(req, res, root, store, converter, conversionTimeoutMs) {
       if (!file || file.deleted) fail(404, 'NOT_FOUND', '파일을 찾을 수 없습니다.');
       const meeting = store.meeting(file.meeting_id);
       if (!meeting || meeting.hidden) fail(404, 'NOT_FOUND', '회의를 찾을 수 없습니다.');
-      const prepared = await prepareMaterial(req, res, converter, conversionTimeoutMs, file.name);
+      const prepared = await prepareMaterial(req, file.name);
       const saved = saveMaterial(root, store, meeting, file.category, prepared, file);
       sendJson(res, 200, { ok: true, data: saved });
       return;
@@ -1112,9 +1090,10 @@ async function handle(req, res, root, store, converter, conversionTimeoutMs) {
           for (const file of store.filesFor(meeting.id)) {
             const stored = readOriginal(root, file.content_path || file.rel_path);
             if (stored) {
-              writeOriginal(root, `.trash/${file.id}.pdf`, stored.bytes);
+              const trashPath = `.trash/${file.id}${path.extname(file.name).toLowerCase()}`;
+              writeOriginal(root, trashPath, stored.bytes);
               // A legacy alias may be removed with its date folder below.
-              if (!file.content_path) store.db.prepare('UPDATE files SET content_path = ? WHERE id = ?').run(`.trash/${file.id}.pdf`, file.id);
+              if (!file.content_path) store.db.prepare('UPDATE files SET content_path = ? WHERE id = ?').run(trashPath, file.id);
             }
             store.markFileDeleted(file.id, stamp);
           }
@@ -1147,7 +1126,7 @@ async function handle(req, res, root, store, converter, conversionTimeoutMs) {
       const stamp = nowIso();
       store.tx(() => {
         const stored = readOriginal(root, file.content_path || file.rel_path);
-        if (stored) writeOriginal(root, `.trash/${file.id}.pdf`, stored.bytes);
+        if (stored) writeOriginal(root, `.trash/${file.id}${path.extname(file.name).toLowerCase()}`, stored.bytes);
         store.markFileDeleted(file.id, stamp);
         store.putSetting('treeRefreshAt', stamp);
       });

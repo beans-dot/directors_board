@@ -197,7 +197,6 @@ export interface PublicConfig {
 
 export interface AdminSettings {
   rootFolderSet: boolean;
-  documentConversionConfigured?: boolean;
   rootFolderName: string;
   resultFolderSet?: boolean;
   resultFolderName?: string;

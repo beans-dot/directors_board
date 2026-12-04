@@ -18,12 +18,12 @@ import { useTree } from '../../state/tree';
 import { Button } from '../common/Button';
 
 const BUCKETS = ['본문', '별첨', '규정'] as const;
-const MATERIAL_ACCEPT = '.pdf,.xls,.xlsx,.hwp,.hwpx';
+const MATERIAL_ACCEPT = '.pdf,.xls,.xlsx';
 
-function processingMessage(file: File) {
-  return /\.(xls|xlsx|hwp|hwpx)$/i.test(file.name)
-    ? '파일 처리 중 (업로드·PDF 변환)'
-    : '파일 올리는 중';
+function validateMaterial(file: File) {
+  if (/\.(hwp|hwpx)$/i.test(file.name)) throw new Error('한글 파일(HWP, HWPX)은 올릴 수 없습니다. PDF나 엑셀 파일을 선택해 주세요.');
+  if (!/\.(pdf|xls|xlsx)$/i.test(file.name)) throw new Error('PDF, XLS, XLSX 파일만 올릴 수 있습니다.');
+  if (file.size > 30 * 1024 * 1024) throw new Error('자료는 30MB 이하만 올릴 수 있습니다.');
 }
 
 function formatBytes(size: number) {
@@ -187,8 +187,9 @@ export function MaterialsTab() {
       let completed = 0;
       let failure: Error | undefined;
       for (const file of files) {
-        setProcessingStatus(`${file.name} — ${processingMessage(file)} (${completed + 1}/${files.length})`);
+        setProcessingStatus(`${file.name} — 파일 올리는 중 (${completed + 1}/${files.length})`);
         try {
+          validateMaterial(file);
           await uploadMaterialFile(file, targetId, bucket);
           completed += 1;
         } catch (error) {
@@ -251,8 +252,12 @@ export function MaterialsTab() {
 
   const replaceFile = (file: MeetingFileRecord, next: File | undefined) => {
     if (!next || locked) return;
+    try { validateMaterial(next); } catch (error) {
+      useApp.getState().toast(messageOf(error));
+      return;
+    }
     setFileBusy(true);
-    setProcessingStatus(`${next.name} — ${processingMessage(next)}`);
+    setProcessingStatus(`${next.name} — 파일 올리는 중`);
     void replaceMaterialFile(next, file.id)
       .then(() => reloadAdmin())
       .then(() => refreshTree('refresh'))
@@ -511,13 +516,9 @@ export function MaterialsTab() {
             })}
           </div>
           {processingStatus && <p className="help" role="status">{processingStatus}</p>}
-          {settings.documentConversionConfigured === false && (
-            <p className="help" role="status">자동 PDF 변환 프로그램이 아직 연결되지 않았습니다. 연결 전에는 PDF 파일을 올려 주세요.</p>
-          )}
           <p className="help">
-            PDF, XLS, XLSX, HWP, HWPX 파일을 최대 30MB까지 올릴 수 있습니다. 엑셀·한글 파일은
-            PDF로 자동 변환하며 원본도 보관합니다. 같은 이름의 자료는 교체로 바꿉니다. 자료를 지워도 개인 메모는
-            계정에 남고, 원본만 보관함으로 옮겨집니다.
+            PDF, XLS, XLSX 파일을 최대 30MB까지 올릴 수 있습니다. 엑셀은 읽기 전용 표로 보고 원본을 내려받을 수 있습니다.
+            메모와 필기는 PDF에서 사용할 수 있습니다. 같은 이름의 자료는 교체로 바꿉니다. 자료를 지워도 개인 메모는 계정에 남습니다.
           </p>
         </>
       )}

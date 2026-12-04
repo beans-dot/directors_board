@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { downloadOriginalFile, replaceMaterialFile, uploadMaterialFile } from '../api/materials';
+import { downloadOriginalFile, fetchMaterialDocument, replaceMaterialFile, uploadMaterialFile } from '../api/materials';
 
 function json(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -7,15 +7,16 @@ function json(status: number, body: unknown) {
 
 describe('material source API', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
   it.each([
+    ['pdf', 'application/pdf'],
     ['xls', 'application/vnd.ms-excel'],
     ['xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
-    ['hwp', 'application/x-hwp'],
-    ['hwpx', ''],
+    ['xlsx', ''],
   ])('uploads %s source bytes under the authenticated upload contract', async (extension, mime) => {
     const fetcher = vi.fn().mockResolvedValue(json(200, { ok: true, data: {} }));
     vi.stubGlobal('fetch', fetcher);
@@ -33,11 +34,11 @@ describe('material source API', () => {
     expect(headers.get('Content-Type')).toBe(mime || 'application/octet-stream');
   });
 
-  it('keeps the exact server conversion message when replacing a source', async () => {
-    const fetcher = vi.fn().mockResolvedValue(json(422, { ok: false, error: { message: 'PDF 변환 중 파일을 읽지 못했습니다.' } }));
+  it('keeps the exact server validation message when replacing a source', async () => {
+    const fetcher = vi.fn().mockResolvedValue(json(422, { ok: false, error: { message: '파일 내용과 확장자가 일치하지 않습니다.' } }));
     vi.stubGlobal('fetch', fetcher);
     const source = new File(['bad'], '안건.xlsx');
-    await expect(replaceMaterialFile(source, 'file/1')).rejects.toThrow('PDF 변환 중 파일을 읽지 못했습니다.');
+    await expect(replaceMaterialFile(source, 'file/1')).rejects.toThrow('파일 내용과 확장자가 일치하지 않습니다.');
     expect(fetcher.mock.calls[0]?.[0]).toBe('/materials-api/admin/files/file%2F1/replace');
     expect(fetcher.mock.calls[0]?.[1].body).toBe(source);
   });
@@ -73,5 +74,73 @@ describe('material source API', () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     await expect(downloadOriginalFile('file-1', '안건.hwp')).rejects.toThrow('보관된 원본이 없습니다.');
     expect(click).not.toHaveBeenCalled();
+  });
+
+  it('fetches Excel bytes directly with authentication and cancellation, without the PDF payload wrapper', async () => {
+    const source = Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0, 1, 2, 3);
+    const fetcher = vi.fn().mockResolvedValue(new Response(source, { headers: { 'Content-Type': 'application/vnd.ms-excel' } }));
+    vi.stubGlobal('fetch', fetcher);
+    const controller = new AbortController();
+    const result = await fetchMaterialDocument('excel/1', controller.signal);
+    expect(result).toEqual(source);
+    expect(fetcher).toHaveBeenCalledWith('/materials-api/file?id=excel%2F1', { credentials: 'include', signal: expect.any(AbortSignal) });
+  });
+
+  it('keeps the Excel fetch server error and rejects empty or oversized responses', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(json(404, { ok: false, error: { message: '자료를 찾을 수 없습니다.' } }))
+      .mockResolvedValueOnce(new Response(''))
+      .mockResolvedValueOnce(new Response('large', { headers: { 'Content-Length': String(31 * 1024 * 1024) } })));
+    await expect(fetchMaterialDocument('missing')).rejects.toThrow('자료를 찾을 수 없습니다.');
+    await expect(fetchMaterialDocument('empty')).rejects.toThrow('비어 있습니다');
+    await expect(fetchMaterialDocument('large')).rejects.toThrow('30MB');
+  });
+
+  it('bounds a stalled initial fetch and returns an actionable timeout', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn((_url: RequestInfo | URL, request?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      request?.signal?.addEventListener('abort', () => reject(request.signal?.reason), { once: true });
+    })));
+    const pending = fetchMaterialDocument('slow-headers');
+    const rejected = expect(pending).rejects.toThrow('받는 시간이 초과');
+    await vi.advanceTimersByTimeAsync(45_000);
+    await rejected;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cancels a stalled response body at the same total fetch deadline', async () => {
+    vi.useFakeTimers();
+    const cancelled = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(Uint8Array.of(1)); }, cancel: cancelled });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(stream)));
+    const pending = fetchMaterialDocument('slow-body');
+    const rejected = expect(pending).rejects.toThrow('받는 시간이 초과');
+    await vi.advanceTimersByTimeAsync(45_000);
+    await rejected;
+    expect(cancelled).toHaveBeenCalledOnce();
+  });
+
+  it('cancels a response exceeding 30MB even when Content-Length is absent', async () => {
+    const cancelled = vi.fn();
+    const chunk = new Uint8Array(16 * 1024 * 1024);
+    const stream = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(chunk); controller.enqueue(chunk); }, cancel: cancelled });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(stream)));
+    await expect(fetchMaterialDocument('unbounded-body')).rejects.toThrow('30MB');
+    expect(cancelled).toHaveBeenCalledOnce();
+  });
+
+  it('combines external cancellation with the bounded response reader', async () => {
+    const cancelled = vi.fn();
+    const controller = new AbortController();
+    const stream = new ReadableStream<Uint8Array>({ cancel: cancelled });
+    const fetcher = vi.fn().mockResolvedValue(new Response(stream));
+    vi.stubGlobal('fetch', fetcher);
+    const pending = fetchMaterialDocument('switching-file', controller.signal);
+    const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await Promise.resolve();
+    controller.abort();
+    await rejected;
+    expect((fetcher.mock.calls[0][1] as RequestInit).signal?.aborted).toBe(true);
+    expect(cancelled).toHaveBeenCalledOnce();
   });
 });

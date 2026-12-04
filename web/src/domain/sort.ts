@@ -1,4 +1,5 @@
 import type { DateFolder, DriveNode } from '../api/types';
+import { isSupportedMaterial } from './materialFormats';
 
 const collator = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
 
@@ -84,15 +85,15 @@ function arrangeMeetingChildren(children: DriveNode[]): DriveNode[] {
   ];
 }
 
-function pdfsOnly(node: DriveNode): DriveNode | null {
-  if (node.kind === 'file') return node.isPdf ? node : null;
-  const children = (node.children ?? []).map(pdfsOnly).filter((child): child is DriveNode => child !== null);
+function supportedMaterialsOnly(node: DriveNode): DriveNode | null {
+  if (node.kind === 'file') return isSupportedMaterial(node) ? node : null;
+  const children = (node.children ?? []).map(supportedMaterialsOnly).filter((child): child is DriveNode => child !== null);
   if (!isDateFolder(node) && children.length === 0) return null;
   return { ...node, children };
 }
 
 function sortNode(node: DriveNode): DriveNode {
-  const visible = pdfsOnly(node) ?? node;
+  const visible = supportedMaterialsOnly(node) ?? node;
   if (!visible.children) return visible;
   const children = visible.children.map(sortNode).filter(keepMaterialFolder);
   if (isDateFolder(visible)) return { ...visible, children: arrangeMeetingChildren(children) };

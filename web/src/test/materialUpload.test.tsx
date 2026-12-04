@@ -42,7 +42,7 @@ const profile: Profile = {
   deviceId: 'admin-1', name: '관리자', position: '관리자', role: 'admin', createdAt: '',
 };
 
-describe('PDF conversion uploads', () => {
+describe('PDF and original spreadsheet uploads', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(uploadMaterialFile).mockReset();
@@ -52,19 +52,19 @@ describe('PDF conversion uploads', () => {
     vi.mocked(loadAdminHome).mockResolvedValue({ settings, devices: [], access: [] });
   });
 
-  it('accepts all five formats for uploads and replacements', () => {
+  it('accepts PDF and Excel for uploads and replacements', () => {
     render(<MaterialsTab />);
-    expect(screen.getByLabelText('본문에 자료 올리기').getAttribute('accept')).toBe('.pdf,.xls,.xlsx,.hwp,.hwpx');
-    expect(screen.getByLabelText('회의안건.pdf 변경').getAttribute('accept')).toBe('.pdf,.xls,.xlsx,.hwp,.hwpx');
+    expect(screen.getByLabelText('본문에 자료 올리기').getAttribute('accept')).toBe('.pdf,.xls,.xlsx');
+    expect(screen.getByLabelText('회의안건.pdf 변경').getAttribute('accept')).toBe('.pdf,.xls,.xlsx');
   });
 
-  it('explains when the server converter has not been configured', () => {
-    useAdmin.setState({ settings: { ...settings, documentConversionConfigured: false } });
+  it('describes read-only spreadsheets and has no conversion requirement', () => {
     render(<MaterialsTab />);
-    expect(screen.getByText('자동 PDF 변환 프로그램이 아직 연결되지 않았습니다. 연결 전에는 PDF 파일을 올려 주세요.')).toBeTruthy();
+    expect(screen.getByText(/엑셀은 읽기 전용 표로 보고 원본을 내려받을 수 있습니다/)).toBeTruthy();
+    expect(screen.queryByText(/자동 PDF 변환/)).toBeNull();
   });
 
-  it.each(['xls', 'xlsx', 'hwp', 'hwpx'])('waits for %s conversion before announcing completion', async (extension) => {
+  it.each(['xls', 'xlsx'])('uploads the original %s before announcing completion', async (extension) => {
     let finish!: () => void;
     vi.mocked(uploadMaterialFile).mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
     render(<MaterialsTab />);
@@ -73,7 +73,8 @@ describe('PDF conversion uploads', () => {
     fireEvent.change(input, { target: { files: [file] } });
 
     expect(uploadMaterialFile).toHaveBeenCalledWith(file, 'meeting-1', '본문');
-    expect(screen.getByRole('status').textContent).toContain('업로드·PDF 변환');
+    expect(screen.getByRole('status').textContent).toContain('파일 올리는 중');
+    expect(screen.getByRole('status').textContent).not.toContain('변환');
     expect(input.disabled).toBe(true);
     expect(useApp.getState().toasts).toHaveLength(0);
     finish();
@@ -83,39 +84,57 @@ describe('PDF conversion uploads', () => {
     expect(input.disabled).toBe(false);
   });
 
-  it('shows the server conversion error with the affected filename', async () => {
-    vi.mocked(uploadMaterialFile).mockRejectedValue(new Error('암호화된 HWP 파일은 변환할 수 없습니다.'));
+  it.each(['hwp', 'hwpx'])('rejects a dropped %s before making an upload request', async (extension) => {
     render(<MaterialsTab />);
-    fireEvent.change(screen.getByLabelText('별첨에 자료 올리기'), { target: { files: [new File(['locked'], '잠긴자료.hwp')] } });
+    fireEvent.drop(screen.getByLabelText('별첨에 자료 올리기').closest('label')!, { dataTransfer: { files: [new File(['source'], `안건.${extension}`)] } });
 
-    await waitFor(() => expect(useApp.getState().toasts.some(({ text }) => text.includes('잠긴자료.hwp: 암호화된 HWP 파일은 변환할 수 없습니다.'))).toBe(true));
+    await waitFor(() => expect(useApp.getState().toasts.some(({ text }) => text.includes('한글 파일(HWP, HWPX)은 올릴 수 없습니다.'))).toBe(true));
+    expect(uploadMaterialFile).not.toHaveBeenCalled();
     expect(refreshTree).not.toHaveBeenCalled();
     expect(screen.queryByRole('status')).toBeNull();
   });
 
-  it('refreshes files already saved when a later conversion fails', async () => {
-    vi.mocked(uploadMaterialFile).mockResolvedValueOnce().mockRejectedValueOnce(new Error('PDF 변환에 실패했습니다.'));
+  it('refreshes files already saved when a later upload fails', async () => {
+    vi.mocked(uploadMaterialFile).mockResolvedValueOnce().mockRejectedValueOnce(new Error('업로드에 실패했습니다.'));
     render(<MaterialsTab />);
     fireEvent.change(screen.getByLabelText('별첨에 자료 올리기'), {
       target: { files: [new File(['pdf'], '1.pdf'), new File(['source'], '2.xlsx')] },
     });
 
-    await waitFor(() => expect(useApp.getState().toasts.some(({ text }) => text === '1개 자료는 올렸습니다. 2.xlsx: PDF 변환에 실패했습니다.')).toBe(true));
+    await waitFor(() => expect(useApp.getState().toasts.some(({ text }) => text === '1개 자료는 올렸습니다. 2.xlsx: 업로드에 실패했습니다.')).toBe(true));
     expect(loadAdminHome).toHaveBeenCalledOnce();
     expect(refreshTree).toHaveBeenCalledOnce();
   });
 
-  it('allows replacing a PDF with an office source and waits for conversion', async () => {
+  it('allows replacing a PDF with an original spreadsheet', async () => {
     let finish!: () => void;
     vi.mocked(replaceMaterialFile).mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
     render(<MaterialsTab />);
-    const source = new File(['source'], '새안건.hwpx');
+    const source = new File(['source'], '새안건.xlsx');
     fireEvent.change(screen.getByLabelText('회의안건.pdf 변경'), { target: { files: [source] } });
 
     expect(replaceMaterialFile).toHaveBeenCalledWith(source, 'file-1');
-    expect(screen.getByRole('status').textContent).toContain('PDF 변환');
+    expect(screen.getByRole('status').textContent).toContain('파일 올리는 중');
     finish();
     await waitFor(() => expect(useApp.getState().toasts.some(({ text }) => text.includes('자료를 교체했습니다.'))).toBe(true));
     expect(refreshTree).toHaveBeenCalledWith('refresh');
+  });
+
+  it('rejects HWP replacements while keeping the current material', () => {
+    render(<MaterialsTab />);
+    fireEvent.change(screen.getByLabelText('회의안건.pdf 변경'), { target: { files: [new File(['source'], '새안건.HWPX')] } });
+    expect(replaceMaterialFile).not.toHaveBeenCalled();
+    expect(useApp.getState().toasts.some(({ text }) => text.includes('한글 파일(HWP, HWPX)은 올릴 수 없습니다.'))).toBe(true);
+    expect(screen.getByText('회의안건.pdf')).toBeTruthy();
+  });
+
+  it('refreshes an earlier upload when a later selected file is unsupported', async () => {
+    vi.mocked(uploadMaterialFile).mockResolvedValueOnce();
+    render(<MaterialsTab />);
+    fireEvent.change(screen.getByLabelText('별첨에 자료 올리기'), { target: { files: [new File(['source'], '1.xlsx'), new File(['source'], '2.hwp')] } });
+    await waitFor(() => expect(useApp.getState().toasts.some(({ text }) => text.startsWith('1개 자료는 올렸습니다. 2.hwp:'))).toBe(true));
+    expect(uploadMaterialFile).toHaveBeenCalledOnce();
+    expect(loadAdminHome).toHaveBeenCalledOnce();
+    expect(refreshTree).toHaveBeenCalledOnce();
   });
 });

@@ -1,5 +1,16 @@
 import type { DateFolder, DriveNode } from '../api/types';
 import { dateKeyToFolderDate } from './folderDate';
+import { isSupportedMaterial } from './materialFormats';
+
+export function collectMaterials(node: DriveNode): DriveNode[] {
+  const found: DriveNode[] = [];
+  const walk = (current: DriveNode) => {
+    if (isSupportedMaterial(current)) found.push(current);
+    current.children?.forEach(walk);
+  };
+  walk(node);
+  return found;
+}
 
 export function collectPdfs(node: DriveNode): DriveNode[] {
   const found: DriveNode[] = [];
@@ -48,10 +59,10 @@ export function pickSendFolder<T extends SendFolder>(folders: T[], openPath: str
     return Boolean(prefix && openPath) && (openPath === prefix || openPath.startsWith(`${prefix}/`));
   });
   if (matchesFile) return matchesFile;
-  const withPdfs = folders.filter((folder) => collectPdfs(folder).length > 0);
+  const withMaterials = folders.filter((folder) => collectMaterials(folder).length > 0);
   return (
-    withPdfs.find((folder) => folder.folderDate === today) ||
-    withPdfs[0] ||
+    withMaterials.find((folder) => folder.folderDate === today) ||
+    withMaterials[0] ||
     folders.find((folder) => folder.folderDate === today) ||
     folders[0]
   );

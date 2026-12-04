@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DateFolder } from '../../api/types';
 import { meetingZipName, todayFolderDate } from '../../domain/folderDate';
-import { collectPdfs, pickSendFolder } from '../../domain/paths';
+import { collectMaterials, collectPdfs, pickSendFolder } from '../../domain/paths';
 import { downloadMeetingZip } from '../../api/materials';
 import { messageOf, syncMemosBeforeDownload } from '../../services/runtime';
 import { useApp } from '../../state/app';
@@ -32,8 +32,8 @@ export function SendDialog() {
     const today = config?.today || todayFolderDate();
     const picked = pickSendFolder(folders, openPath, today);
     const current = folders.find((item) => item.id === folderId);
-    const currentCount = current ? collectPdfs(current).length : 0;
-    const pickedCount = picked ? collectPdfs(picked).length : 0;
+    const currentCount = current ? collectMaterials(current).length : 0;
+    const pickedCount = picked ? collectMaterials(picked).length : 0;
     if (primed.current) {
       if (!userPicked.current && currentCount === 0 && pickedCount > 0 && picked && picked.id !== folderId) {
         setFolderId(picked.id);
@@ -48,7 +48,7 @@ export function SendDialog() {
 
   if (!open) return null;
   const folder = folders.find((item) => item.id === folderId);
-  const pdfCount = folder ? collectPdfs(folder).length : 0;
+  const materialCount = folder ? collectMaterials(folder).length : 0;
   const close = () => useApp.getState().patch({ showSend: false });
   const fail = (cause: unknown) => {
     setError(messageOf(cause));
@@ -57,10 +57,14 @@ export function SendDialog() {
   const download = (target: DateFolder) => {
     setError('');
     setStep('work');
-    setProgress('메모를 저장하는 중');
-    void syncMemosBeforeDownload()
+    const pdfs = collectPdfs(target);
+    const hasPdfs = pdfs.length > 0;
+    setProgress(hasPdfs ? '메모를 저장하는 중' : '엑셀 원본을 준비하는 중');
+    void (async () => {
+      for (const pdf of pdfs) await syncMemosBeforeDownload(pdf.id);
+    })()
       .then(() => {
-        setProgress('서버에서 메모를 입히는 중');
+        setProgress(hasPdfs ? '회의자료와 PDF 메모를 준비하는 중' : '엑셀 원본을 준비하는 중');
         return downloadMeetingZip(target.id, meetingZipName(target.dateKey, target.folderDate));
       })
       .then(() => {
@@ -76,7 +80,7 @@ export function SendDialog() {
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            if (!folder || pdfCount === 0) return;
+            if (!folder || materialCount === 0) return;
             download(folder);
           }}
         >
@@ -96,15 +100,15 @@ export function SendDialog() {
               ))}
             </select>
           </label>
-          <p className="help">이 계정의 메모가 들어간 PDF를 압축해서 내려받습니다. 메모가 없는 자료는 원본 그대로 들어갑니다.</p>
-          {folder && pdfCount === 0 && <p className="help">이 날짜 폴더에 PDF가 없습니다. 자료가 있는 날짜를 고르세요.</p>}
+          <p className="help">이 계정의 메모가 들어간 PDF와 엑셀 원본을 압축해서 내려받습니다. PDF에 메모가 없으면 원본 그대로 들어갑니다.</p>
+          {folder && materialCount === 0 && <p className="help">이 날짜 폴더에 PDF나 엑셀 자료가 없습니다. 자료가 있는 날짜를 고르세요.</p>}
           {error && <p className="help" style={{ color: 'var(--danger)' }}>{error}</p>}
-          <button className="btn btn-primary" type="submit" disabled={!folder || pdfCount === 0}>
+          <button className="btn btn-primary" type="submit" disabled={!folder || materialCount === 0}>
             내려받기
           </button>
         </form>
       )}
-      {step === 'work' && <SendProgress text={progress || 'PDF를 만드는 중'} />}
+      {step === 'work' && <SendProgress text={progress || '회의자료를 준비하는 중'} />}
     </Modal>
   );
 }
