@@ -61,7 +61,10 @@ describe('date folder drive shortcut', () => {
     render(<TreeNode node={{ ...child, children: [department] }} depth={1} />);
     fireEvent.click(screen.getByRole('button', { name: '별첨' }));
     expect(screen.queryByRole('button', { name: '1. 예산.xlsx' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '기획' }));
+    const planning = screen.getByRole('button', { name: '기획처' });
+    expect(planning.classList.contains('tree-department')).toBe(true);
+    expect(screen.getByRole('button', { name: '별첨' }).classList.contains('tree-department')).toBe(false);
+    fireEvent.click(planning);
     fireEvent.click(screen.getByRole('button', { name: '1. 예산.xlsx' }));
     expect(openMaterial).toHaveBeenCalledWith(file);
   });

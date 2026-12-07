@@ -135,9 +135,9 @@ describe('meeting calendar', () => {
     expect(within(body).queryByRole('button', { name: '예산안.pdf 위로' })).toBeNull();
     expect(within(body).getByLabelText('예산안.pdf 변경')).toBeTruthy();
     expect(within(body).getByRole('button', { name: '예산안.pdf 삭제' })).toBeTruthy();
-    expect(
-      within(screen.getByRole('region', { name: '별첨' })).getByText('올린 자료가 없습니다.'),
-    ).toBeTruthy();
+    const attachments = within(screen.getByRole('region', { name: '별첨' }));
+    expect(attachments.getByRole('group', { name: '기획처' })).toBeTruthy();
+    expect(attachments.queryByRole('listitem')).toBeNull();
   });
 
   it('reorders a bucket by dragging a file onto another', async () => {

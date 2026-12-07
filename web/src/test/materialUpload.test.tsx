@@ -86,7 +86,7 @@ describe('PDF and original spreadsheet uploads', () => {
 
   it.each(['hwp', 'hwpx'])('rejects a dropped %s before making an upload request', async (extension) => {
     render(<MaterialsTab />);
-    fireEvent.drop(screen.getByLabelText('별첨에 자료 올리기').closest('label')!, { dataTransfer: { files: [new File(['source'], `안건.${extension}`)] } });
+    fireEvent.drop(screen.getByRole('group', { name: '기획처' }), { dataTransfer: { files: [new File(['source'], `안건.${extension}`)] } });
 
     await waitFor(() => expect(useApp.getState().toasts.some(({ text }) => text.includes('한글 파일(HWP, HWPX)은 올릴 수 없습니다.'))).toBe(true));
     expect(uploadMaterialFile).not.toHaveBeenCalled();
@@ -97,7 +97,7 @@ describe('PDF and original spreadsheet uploads', () => {
   it('refreshes files already saved when a later upload fails', async () => {
     vi.mocked(uploadMaterialFile).mockResolvedValueOnce().mockRejectedValueOnce(new Error('업로드에 실패했습니다.'));
     render(<MaterialsTab />);
-    fireEvent.change(screen.getByLabelText('별첨에 자료 올리기'), {
+    fireEvent.change(screen.getByLabelText('기획처에 별첨 올리기'), {
       target: { files: [new File(['pdf'], '1.pdf'), new File(['source'], '2.xlsx')] },
     });
 
@@ -131,7 +131,7 @@ describe('PDF and original spreadsheet uploads', () => {
   it('refreshes an earlier upload when a later selected file is unsupported', async () => {
     vi.mocked(uploadMaterialFile).mockResolvedValueOnce();
     render(<MaterialsTab />);
-    fireEvent.change(screen.getByLabelText('별첨에 자료 올리기'), { target: { files: [new File(['source'], '1.xlsx'), new File(['source'], '2.hwp')] } });
+    fireEvent.change(screen.getByLabelText('기획처에 별첨 올리기'), { target: { files: [new File(['source'], '1.xlsx'), new File(['source'], '2.hwp')] } });
     await waitFor(() => expect(useApp.getState().toasts.some(({ text }) => text.startsWith('1개 자료는 올렸습니다. 2.hwp:'))).toBe(true));
     expect(uploadMaterialFile).toHaveBeenCalledOnce();
     expect(loadAdminHome).toHaveBeenCalledOnce();

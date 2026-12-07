@@ -60,6 +60,10 @@ function row(name: string): HTMLLIElement {
   return screen.getByText(name).closest('li')!;
 }
 
+function departmentGroup(name: string) {
+  return within(screen.getByRole('region', { name: '별첨' })).getByRole('group', { name });
+}
+
 function setRowBounds() {
   ['f1', 'f2', 'f3', 'f4'].forEach((id, index) => {
     row(`${id}.pdf`).getBoundingClientRect = () => new DOMRect(0, 100 + index * 40, 600, 40);
@@ -118,25 +122,57 @@ describe('material bucket drag and drop', () => {
     await settled();
   });
 
-  it.each(['picker', 'drop'])('uploads into the chosen empty department in selection order via %s', async (method) => {
+  it('shows all departments in order, with only the name visible for empty drop targets', () => {
     render(<MaterialsTab />);
     const bucket = screen.getByRole('region', { name: '별첨' });
-    const selector = within(bucket).getByRole('combobox', { name: '별첨 폴더' });
-    expect(within(selector).getByRole('option', { name: '기타 (1개)' })).toBeTruthy();
+    const names = ['기획처', '교무처', '입학처', '학생처', '산학처', '행정처', '기타'];
+    expect(within(bucket).getAllByRole('group')).toEqual(names.map(departmentGroup));
+    expect(within(bucket).queryByRole('combobox')).toBeNull();
+    expect(within(departmentGroup('기타')).getByText('별첨.pdf')).toBeTruthy();
+    for (const name of names.slice(0, -1)) {
+      const group = departmentGroup(name);
+      expect(group.textContent?.trim()).toBe(name);
+      expect(within(group).queryByRole('listitem')).toBeNull();
+    }
+  });
+
+  it.each(['picker', 'drop'])('uploads into the visible empty department in selection order via %s', async (method) => {
+    render(<MaterialsTab />);
     fireEvent.change(screen.getByLabelText('자료를 넣을 회의'), { target: { value: 'meeting-2' } });
-    fireEvent.change(selector, { target: { value: '학생' } });
-    expect(within(bucket).queryByText('별첨.pdf')).toBeNull();
+    const students = departmentGroup('학생처');
+    expect(screen.queryByText('별첨.pdf')).toBeNull();
     const files = [new File(['pdf'], '[교무] 회의록.pdf'), new File(['excel'], '가.xlsx')];
     if (method === 'picker') {
-      fireEvent.change(within(bucket).getByLabelText('별첨에 자료 올리기'), { target: { files } });
+      const input = within(students).getByLabelText('학생처에 별첨 올리기');
+      const openPicker = vi.fn();
+      input.addEventListener('click', openPicker);
+      fireEvent.click(within(students).getByText('학생처'));
+      expect(openPicker).toHaveBeenCalledOnce();
+      fireEvent.change(input, { target: { files } });
     } else {
-      dragAt('drop', within(bucket).getByText('올린 자료가 없습니다.'), transfer(files), 100);
+      const data = transfer(files);
+      dragAt('dragOver', students, data, 100);
+      expect(data.dropEffect).toBe('copy');
+      dragAt('drop', students, data, 100);
     }
     await settled();
     expect(vi.mocked(uploadMaterialFile).mock.calls).toEqual([
       [files[0], 'meeting-2', '별첨', '학생'],
       [files[1], 'meeting-2', '별첨', '학생'],
     ]);
+  });
+
+  it('uploads an external file dropped on an occupied department file without moving or replacing the existing file', async () => {
+    render(<MaterialsTab />);
+    const data = transfer([new File(['excel'], '[기획] 새 자료.xlsx')]);
+    const target = within(departmentGroup('기타')).getByText('별첨.pdf');
+    dragAt('dragOver', target, data, 120);
+    expect(data.dropEffect).toBe('copy');
+    dragAt('drop', target, data, 120);
+    await settled();
+    expect(uploadMaterialFile).toHaveBeenCalledExactlyOnceWith(data.files[0], 'meeting-1', '별첨', '기타');
+    expect(moveMaterialToDepartment).not.toHaveBeenCalled();
+    expect(reorderMaterialFiles).not.toHaveBeenCalled();
   });
 
   it('reorders only the selected meeting and department and displays the updated folder numbers', async () => {
@@ -156,58 +192,92 @@ describe('material bucket drag and drop', () => {
     vi.mocked(loadAdminHome).mockResolvedValue({ settings: reordered, devices: [], access: [] });
     render(<MaterialsTab />);
     const bucket = screen.getByRole('region', { name: '별첨' });
-    const selector = within(bucket).getByRole('combobox', { name: '별첨 폴더' });
-    expect(within(selector).getByRole('option', { name: '교무 (2개)' })).toBeTruthy();
+    const academics = departmentGroup('교무처');
+    const students = departmentGroup('학생처');
+    expect(within(academics).getAllByRole('listitem')).toEqual([row(first.name), row(third.name)]);
+    expect(within(students).getAllByRole('listitem')).toEqual([row(otherOffice.name)]);
     expect(within(row(first.name)).getByText('1.')).toBeTruthy();
     expect(within(row(third.name)).getByText('3.')).toBeTruthy();
     expect(within(bucket).queryByText(otherMeeting.name)).toBeNull();
-    expect(within(bucket).queryByText(otherOffice.name)).toBeNull();
     const data = transfer();
     fireEvent.dragStart(row(first.name), { dataTransfer: data });
     dragAt('dragOver', row(third.name), data, 200);
-    expect(within(bucket).getByText('여기에 놓기').closest('li')?.getAttribute('data-insert-index')).toBe('2');
+    expect(within(academics).getByText('여기에 놓기').closest('li')?.getAttribute('data-insert-index')).toBe('2');
+    expect(within(students).queryByText('여기에 놓기')).toBeNull();
     dragAt('drop', row(third.name), data, 200);
     await settled();
     expect(reorderMaterialFiles).toHaveBeenCalledExactlyOnceWith(['third', 'first'], '교무');
-    expect(within(bucket).getAllByRole('listitem')).toEqual([row(third.name), row(first.name)]);
+    expect(within(academics).getAllByRole('listitem')).toEqual([row(third.name), row(first.name)]);
     expect(within(row(third.name)).getByText('1.')).toBeTruthy();
     expect(within(row(first.name)).getByText('3.')).toBeTruthy();
-    fireEvent.change(selector, { target: { value: '학생' } });
     expect(within(row(otherOffice.name)).getByText('1.')).toBeTruthy();
-    expect(within(bucket).queryByText(third.name)).toBeNull();
+    expect(moveMaterialToDepartment).not.toHaveBeenCalled();
   });
 
-  it('moves an existing unclassified file and opens its destination folder with the saved number', async () => {
-    const movedSettings = { ...settings, meetings: settings.meetings!.map((meeting) => ({
+  it('moves an attachment dropped on another department file to the end of that department', async () => {
+    const [first, ...rest] = settings.meetings!;
+    const existing = { id: 'guide', name: '입학 안내.pdf', category: '별첨', department: '입학', sortOrder: 1, attachmentNumber: 1, size: 100 };
+    const initial = { ...settings, meetings: [{ ...first, files: [...first.files, existing] }, ...rest] };
+    useAdmin.setState({ settings: initial });
+    const movedSettings = { ...initial, meetings: initial.meetings.map((meeting) => ({
       ...meeting,
       files: meeting.files.map((file) => file.id === 'attachment' ? { ...file, department: '입학', attachmentNumber: 2 } : file),
     })) };
     vi.mocked(loadAdminHome).mockResolvedValue({ settings: movedSettings, devices: [], access: [] });
     render(<MaterialsTab />);
-    const bucket = screen.getByRole('region', { name: '별첨' });
-    const selector = within(bucket).getByRole('combobox', { name: '별첨 폴더' }) as HTMLSelectElement;
-    expect(selector.value).toBe('기타');
-    const move = within(bucket).getByRole('combobox', { name: '별첨.pdf 폴더 이동' });
-    expect(within(move).queryByRole('option', { name: '기타' })).toBeNull();
-    fireEvent.change(move, { target: { value: '입학' } });
+    const data = transfer();
+    const target = row(existing.name);
+    target.getBoundingClientRect = () => new DOMRect(0, 100, 600, 40);
+    fireEvent.dragStart(row('별첨.pdf'), { dataTransfer: data });
+    dragAt('dragOver', target, data, 101);
+    expect(data.dropEffect).toBe('move');
+    expect(departmentGroup('입학처').classList.contains('drop-on')).toBe(true);
+    expect(departmentGroup('기타').classList.contains('drop-on')).toBe(false);
+    expect(screen.queryByText('여기에 놓기')).toBeNull();
+    dragAt('drop', target, data, 101);
     await settled();
     expect(moveMaterialToDepartment).toHaveBeenCalledExactlyOnceWith('attachment', '입학');
     expect(refreshTree).toHaveBeenCalledExactlyOnceWith('refresh');
-    expect(selector.value).toBe('입학');
+    expect(within(departmentGroup('입학처')).getAllByRole('listitem')).toEqual([row(existing.name), row('별첨.pdf')]);
     expect(within(row('별첨.pdf')).getByText('2.')).toBeTruthy();
-    expect(within(selector).getByRole('option', { name: '기타 (0개)' })).toBeTruthy();
+    expect(within(departmentGroup('기타')).queryByRole('listitem')).toBeNull();
+    expect(departmentGroup('입학처').classList.contains('drop-on')).toBe(false);
+    expect(reorderMaterialFiles).not.toHaveBeenCalled();
+    expect(uploadMaterialFile).not.toHaveBeenCalled();
   });
 
-  it('keeps the current folder and shows the error when a move fails', async () => {
+  it('keeps the source file and reports the error when moving to another department fails', async () => {
     vi.mocked(moveMaterialToDepartment).mockRejectedValue(new Error('같은 이름의 자료가 있습니다.'));
     render(<MaterialsTab />);
-    const move = screen.getByRole('combobox', { name: '별첨.pdf 폴더 이동' });
-    fireEvent.change(move, { target: { value: '입학' } });
+    const data = transfer();
+    const destination = departmentGroup('입학처');
+    fireEvent.dragStart(row('별첨.pdf'), { dataTransfer: data });
+    dragAt('dragOver', destination, data, 70);
+    dragAt('drop', destination, data, 70);
     await settled();
-    expect((screen.getByRole('combobox', { name: '별첨 폴더' }) as HTMLSelectElement).value).toBe('기타');
-    expect(row('별첨.pdf')).toBeTruthy();
+    expect(moveMaterialToDepartment).toHaveBeenCalledExactlyOnceWith('attachment', '입학');
+    expect(within(departmentGroup('기타')).getByText('별첨.pdf')).toBeTruthy();
+    expect(within(destination).queryByRole('listitem')).toBeNull();
+    expect(destination.classList.contains('drop-on')).toBe(false);
     expect(useApp.getState().toasts.some(({ text }) => text === '같은 이름의 자료가 있습니다.')).toBe(true);
     expect(loadAdminHome).not.toHaveBeenCalled();
+  });
+
+  it('clears the department highlight on cancellation without moving a file, and ignores drops outside a department', () => {
+    render(<MaterialsTab />);
+    const source = row('별첨.pdf');
+    const destination = departmentGroup('행정처');
+    const internal = transfer();
+    fireEvent.dragStart(source, { dataTransfer: internal });
+    dragAt('dragOver', destination, internal, 100);
+    expect(destination.classList.contains('drop-on')).toBe(true);
+    fireEvent.dragEnd(source, { dataTransfer: internal });
+    expect(destination.classList.contains('drop-on')).toBe(false);
+    const bucket = screen.getByRole('region', { name: '별첨' });
+    dragAt('drop', bucket, transfer([new File(['pdf'], '목적지 없음.pdf')]), 90);
+    expect(moveMaterialToDepartment).not.toHaveBeenCalled();
+    expect(uploadMaterialFile).not.toHaveBeenCalled();
+    expect(reorderMaterialFiles).not.toHaveBeenCalled();
   });
 
   it('prevents a second file drop while the first upload is still running', async () => {
@@ -375,5 +445,6 @@ describe('material bucket drag and drop', () => {
     dragAt('drop', row(targetName), data, 200);
     expect(reorderMaterialFiles).not.toHaveBeenCalled();
     expect(uploadMaterialFile).not.toHaveBeenCalled();
+    expect(moveMaterialToDepartment).not.toHaveBeenCalled();
   });
 });

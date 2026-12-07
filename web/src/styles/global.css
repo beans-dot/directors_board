@@ -90,7 +90,7 @@ select:focus-visible {
   justify-content: center;
 }
 .usage-tip {
-  width: 100%;
+  width: 70%;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -167,7 +167,7 @@ select:focus-visible {
   color: #4e5560;
   display: flex;
   align-items: center;
-  text-align: left;
+  justify-content: center;
 }
 .usage-tip-text {
   display: block;
@@ -727,6 +727,12 @@ select:focus-visible {
 }
 .tree .tree-ico.folder {
   color: var(--accent);
+}
+.tree .tree-department .tree-ico.folder {
+  color: #7993b8;
+}
+.tree .tree-department .tree-label {
+  color: #58687d;
 }
 .tree .tree-ico.file {
   color: #98a2b3;
@@ -2101,7 +2107,8 @@ table.data th {
   background: #fbfcfe;
   padding: 12px;
 }
-.material-bucket.drop-on {
+.material-bucket.drop-on,
+.material-department.drop-on {
   border-color: var(--accent);
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -2119,13 +2126,33 @@ table.data th {
   font-size: 13px;
 }
 .material-department {
-  flex-direction: row;
-  align-items: center;
-  font-size: 13px;
-}
-.material-department select {
+  position: relative;
   min-width: 0;
-  flex: 1;
+  margin-top: 6px;
+  border: 1px solid var(--card-line);
+  border-radius: 8px;
+  background: #fff;
+}
+.material-department-picker {
+  display: block;
+  padding: 7px 10px;
+  border-radius: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.material-department-picker:hover {
+  background: #f2f5f9;
+}
+.material-department-picker:focus-within {
+  outline: 2px solid var(--accent);
+}
+.material-department .material-files {
+  margin: 0 10px;
+  border-top: 1px solid var(--card-line);
+}
+.material-department .material-file:last-child {
+  border-bottom: 0;
 }
 .material-drop {
   position: relative;
@@ -2146,7 +2173,8 @@ table.data th {
   background: var(--accent-soft);
   color: var(--ink);
 }
-.material-drop input {
+.material-drop input,
+.material-department-picker input {
   position: absolute;
   width: 1px;
   height: 1px;
