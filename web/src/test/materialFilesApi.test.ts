@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createAttachmentDepartment, deleteAttachmentDepartment, downloadOriginalFile, fetchMaterialDocument,
-  renameAttachmentDepartment, replaceMaterialFile, uploadMaterialFile,
+  renameAttachmentDepartment, reorderAttachmentDepartments, replaceMaterialFile, uploadMaterialFile,
 } from '../api/materials';
 
 function json(status: number, body: unknown) {
@@ -33,6 +33,21 @@ describe('material source API', () => {
       expect(init.credentials).toBe('include');
       expect(new Headers(init.headers).get('X-Depthm-Request')).toBe('1');
     }
+  });
+
+  it('sends both the requested order and the admin’s last seen department order', async () => {
+    const list = [{ id: '행정', name: '행정지원처' }, { id: '입학', name: '입학홍보처' }];
+    const fetcher = vi.fn().mockResolvedValue(json(200, { ok: true, data: { attachmentDepartments: list } }));
+    vi.stubGlobal('fetch', fetcher);
+    const before = ['입학', '행정'];
+    const after = ['행정', '입학'];
+    expect(await reorderAttachmentDepartments(after, before)).toEqual(list);
+    const [url, init] = fetcher.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/materials-api/admin/departments/order');
+    expect(init.method).toBe('PUT');
+    expect(init.credentials).toBe('include');
+    expect(new Headers(init.headers).get('X-Depthm-Request')).toBe('1');
+    expect(JSON.parse(String(init.body))).toEqual({ departmentIds: after, previousDepartmentIds: before });
   });
 
   it.each([

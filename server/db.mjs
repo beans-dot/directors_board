@@ -381,6 +381,11 @@ export class Store {
     this.db.prepare('UPDATE attachment_departments SET name = ? WHERE id = ?').run(name, id);
   }
 
+  setDepartmentOrder(ids) {
+    const update = this.db.prepare('UPDATE attachment_departments SET sort_order = ? WHERE id = ?');
+    ids.forEach((id, index) => update.run(index + 1, id));
+  }
+
   departmentHasFiles(id) {
     return !!this.db.prepare(`SELECT 1 FROM files f JOIN meetings m ON m.id = f.meeting_id
       WHERE f.category = '별첨' AND f.department = ? AND f.deleted = 0 AND m.hidden = 0 LIMIT 1`).get(id);

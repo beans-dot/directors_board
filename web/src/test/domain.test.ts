@@ -638,21 +638,21 @@ describe('meeting tree order', () => {
     expect(sorted.children?.[1].children?.map((child) => child.name)).toEqual(['나.pdf', '가.pdf']);
   });
 
-  it('keeps populated department folders and orders their files by the visible number', () => {
+  it('shows populated departments in admin order and keeps the file numbers within each folder', () => {
     const [sorted] = sortDriveTree([date([folder('att', '별첨', [
-      folder('planning', '기획', [
+      { ...folder('planning', '기획', [
         { ...file('second', '가.pdf', '26.10.30./별첨/기획/가.pdf'), attachmentNumber: 2, sortOrder: 1 },
         { ...file('first', '나.pdf', '26.10.30./별첨/기획/나.pdf'), attachmentNumber: 1, sortOrder: 2 },
-      ]),
-      folder('student', '학생', []),
-      folder('academic', '교무', [
+      ]), sortOrder: 3 },
+      { ...folder('student', '학생', []), sortOrder: 2 },
+      { ...folder('academic', '교무', [
         { ...file('academic-only', '가.pdf', '26.10.30./별첨/교무/가.pdf'), attachmentNumber: 1 },
-      ]),
+      ]), sortOrder: 1 },
     ])])]);
     const departments = sorted.children?.[0].children;
-    expect(departments?.map((child) => child.name)).toEqual(['기획', '교무']);
-    expect(departments?.[0].children?.map((child) => child.id)).toEqual(['first', 'second']);
-    expect(departments?.[1].children?.[0].attachmentNumber).toBe(1);
+    expect(departments?.map((child) => child.name)).toEqual(['교무', '기획']);
+    expect(departments?.[0].children?.[0].attachmentNumber).toBe(1);
+    expect(departments?.[1].children?.map((child) => child.id)).toEqual(['first', 'second']);
   });
 
   it('keeps the server order ahead of office and file names', () => {

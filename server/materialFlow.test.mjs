@@ -66,6 +66,7 @@ it('seeds the department catalog once and restricts department changes to admini
     const userCookie = login.headers.get('set-cookie').split(';')[0];
     for (const [method, url, body] of [
       ['POST', collection, { name: '연구지원처' }], ['PATCH', planning, { name: '전략기획처' }], ['DELETE', planning],
+      ['PUT', collection + '/order', { departmentIds: [], previousDepartmentIds: [] }],
     ]) {
       assert.equal((await app.request(method, url, body, '')).status, 401);
       assert.equal((await app.request(method, url, body, userCookie)).status, 403);
@@ -80,6 +81,59 @@ it('seeds the department catalog once and restricts department changes to admini
     await new Promise((resolve) => app.server.close(resolve));
     app = await start(root);
     assert.deepEqual(await catalog(), defaultDepartments.slice(1));
+  } finally {
+    await new Promise((resolve) => app.server.close(resolve));
+  }
+});
+
+it('saves attachment department order across meetings and restarts without changing numbered files', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'depthm-department-order-'));
+  let app = await start(root);
+  const saveOrder = (previousDepartmentIds, departmentIds) =>
+    app.request('PUT', '/admin/departments/order', { previousDepartmentIds, departmentIds });
+  const catalog = async () => (await app.request('GET', '/admin/home')).data.settings.attachmentDepartments;
+  try {
+    const original = defaultDepartments.map(({ id }) => id);
+    const department = await app.request('POST', '/admin/departments', { name: '국제협력실' });
+    const custom = department.data.attachmentDepartments.at(-1).id;
+    const previous = [...original, custom];
+    const next = [custom, ...original.slice(1), original[0]];
+    assert.equal((await saveOrder(original, original.toReversed())).status, 409);
+    for (const invalid of [previous.slice(1), [...original, '없는 부서'], [...original, original[0]], [123], null]) {
+      assert.equal((await saveOrder(previous, invalid)).status, 400);
+    }
+    assert.deepEqual((await catalog()).map(({ id }) => id), previous);
+
+    const dates = ['2026-11-23', '2026-11-30'];
+    const meetings = [];
+    for (const dateKey of dates) {
+      const meeting = (await app.request('POST', '/admin/meetings', { dateKey, time: '10:00' })).data.folderId;
+      const first = await app.upload(meeting, '[기획] 첫 자료.pdf');
+      const second = await app.upload(meeting, '[기획] 둘째 자료.pdf');
+      const international = await app.upload(meeting, '자료.pdf', '별첨', undefined, custom);
+      meetings.push({ meeting, first, second, international });
+    }
+    const formerTreeVersion = (await app.request('GET', '/pulse')).data.treeRefreshAt;
+    const saved = await saveOrder(previous, next);
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.data.attachmentDepartments.map(({ id }) => id), next);
+    assert.notEqual((await app.request('GET', '/pulse')).data.treeRefreshAt, formerTreeVersion);
+    assert.equal((await saveOrder(previous, previous.toReversed())).status, 409);
+    const added = await app.request('POST', '/admin/departments', { name: '시설관리팀' });
+    const appended = added.data.attachmentDepartments.at(-1);
+    assert.equal(appended.name, '시설관리팀');
+    assert.equal((await app.request('DELETE', '/admin/departments/' + appended.id)).status, 200);
+    assert.equal((await saveOrder([...next, appended.id], [appended.id, ...next])).status, 409);
+
+    await new Promise((resolve) => app.server.close(resolve));
+    app = await start(root);
+    assert.deepEqual(await catalog(), saved.data.attachmentDepartments);
+    for (const { meeting, first, second, international } of meetings) {
+      const folders = await attachmentFolders(app, meeting);
+      assert.deepEqual(folders.map(({ departmentId }) => departmentId), [custom, original[0]]);
+      assertNumberedFiles(folders[0], [international]);
+      assertNumberedFiles(folders[1], [first, second]);
+    }
   } finally {
     await new Promise((resolve) => app.server.close(resolve));
   }

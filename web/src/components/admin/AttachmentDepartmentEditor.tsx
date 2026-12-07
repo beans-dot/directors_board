@@ -1,10 +1,13 @@
-import { useState } from 'react';
+import { useState, type DragEvent } from 'react';
 import {
   createAttachmentDepartment,
   deleteAttachmentDepartment,
+  loadAdminHome,
   renameAttachmentDepartment,
+  reorderAttachmentDepartments,
 } from '../../api/materials';
 import type { AttachmentDepartment } from '../../api/types';
+import { materialOrderAtInsertion } from '../../domain/materialOrder';
 import { messageOf, refreshTree } from '../../services/runtime';
 import { useAdmin } from '../../state/admin';
 import { useApp } from '../../state/app';
@@ -16,11 +19,23 @@ type Props = {
   onBusyChange: (busy: boolean) => void;
 };
 
+function applyDepartments(departments: AttachmentDepartment[]) {
+  const current = useAdmin.getState().settings;
+  if (current)
+    useAdmin.getState().patch({ settings: { ...current, attachmentDepartments: departments } });
+}
+
 export function AttachmentDepartmentEditor({ departments, disabled, onBusyChange }: Props) {
   const [newName, setNewName] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editedName, setEditedName] = useState('');
   const [error, setError] = useState('');
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ id: string; side: 'before' | 'after' } | null>(
+    null,
+  );
+  const orderDisabled = disabled || editingId !== null || departments.length < 2;
+  const ids = departments.map(({ id }) => id);
 
   async function save(change: () => Promise<AttachmentDepartment[]>, onSaved?: () => void) {
     if (disabled) return;
@@ -31,10 +46,7 @@ export function AttachmentDepartmentEditor({ departments, disabled, onBusyChange
     setError('');
     onBusyChange(true);
     try {
-      const updated = await change();
-      const current = useAdmin.getState().settings;
-      if (current)
-        useAdmin.getState().patch({ settings: { ...current, attachmentDepartments: updated } });
+      applyDepartments(await change());
       onSaved?.();
       await refreshTree('refresh');
     } catch (cause) {
@@ -44,11 +56,44 @@ export function AttachmentDepartmentEditor({ departments, disabled, onBusyChange
     }
   }
 
+  function move(id: string, insertion: number) {
+    if (orderDisabled) return;
+    const next = materialOrderAtInsertion(ids, id, insertion);
+    if (next.every((value, index) => value === ids[index])) return;
+    void save(async () => {
+      try {
+        return await reorderAttachmentDepartments(next, ids);
+      } catch (cause) {
+        // Another administrator may have changed the catalog while this list was open.
+        const latest = await loadAdminHome().catch(() => null);
+        if (latest?.settings.attachmentDepartments)
+          applyDepartments(latest.settings.attachmentDepartments);
+        throw cause;
+      }
+    });
+  }
+
+  function dropPosition(event: DragEvent<HTMLLIElement>, index: number) {
+    if (orderDisabled || !draggingId) return null;
+    const { top, height } = event.currentTarget.getBoundingClientRect();
+    const side = event.clientY < top + height / 2 ? 'before' : 'after';
+    const insertion = side === 'before' ? index : index + 1;
+    const from = ids.indexOf(draggingId);
+    if (from < 0 || insertion === from || insertion === from + 1) return null;
+    return { insertion, side } as const;
+  }
+
+  function endDrag() {
+    setDraggingId(null);
+    setDropTarget(null);
+  }
+
   return (
     <details className="department-editor">
       <summary>별첨 부서 관리</summary>
       <p className="help">
-        모든 회의에 적용됩니다. 자료가 있는 부서는 파일을 옮긴 뒤 삭제할 수 있습니다.
+        부서명을 끌거나 화살표를 누르면 모든 회의에 순서가 바로 적용됩니다. 자료가 있는 부서는
+        파일을 옮긴 뒤 삭제할 수 있습니다.
       </p>
       <form
         className="department-editor-row"
@@ -75,9 +120,35 @@ export function AttachmentDepartmentEditor({ departments, disabled, onBusyChange
         </Button>
       </form>
       {departments.length > 0 && (
-        <ul className="department-editor-list">
-          {departments.map(({ id, name }) => (
-            <li key={id}>
+        <ul className="department-editor-list" aria-label="별첨 부서 순서">
+          {departments.map(({ id, name }, index) => (
+            <li
+              key={id}
+              className={draggingId === id ? 'dragging' : undefined}
+              data-drop-position={dropTarget?.id === id ? dropTarget.side : undefined}
+              onDragOver={(event) => {
+                if (!draggingId) return;
+                event.preventDefault();
+                const target = dropPosition(event, index);
+                event.dataTransfer.dropEffect = target ? 'move' : 'none';
+                setDropTarget(target ? { id, side: target.side } : null);
+              }}
+              onDragLeave={(event) => {
+                if (
+                  event.relatedTarget instanceof Node &&
+                  event.currentTarget.contains(event.relatedTarget)
+                )
+                  return;
+                setDropTarget((current) => (current?.id === id ? null : current));
+              }}
+              onDrop={(event) => {
+                if (!draggingId) return;
+                event.preventDefault();
+                const target = dropPosition(event, index);
+                endDrag();
+                if (target) move(draggingId, target.insertion);
+              }}
+            >
               {editingId === id ? (
                 <form
                   className="department-editor-row"
@@ -114,29 +185,68 @@ export function AttachmentDepartmentEditor({ departments, disabled, onBusyChange
                   </Button>
                 </form>
               ) : (
-                <div className="department-editor-row">
-                  <span>{name}</span>
-                  <Button
-                    type="button"
-                    disabled={disabled}
-                    aria-label={`${name} 이름 변경`}
-                    onClick={() => {
-                      setError('');
-                      setEditingId(id);
-                      setEditedName(name);
+                <div className="department-editor-row department-sort-row">
+                  <span
+                    className="department-drag-handle"
+                    title={`${name} 드래그로 순서 변경`}
+                    draggable={!orderDisabled}
+                    onDragStart={(event) => {
+                      if (orderDisabled) {
+                        event.preventDefault();
+                        return;
+                      }
+                      event.dataTransfer.effectAllowed = 'move';
+                      event.dataTransfer.setData('text/plain', id);
+                      setDraggingId(id);
                     }}
+                    onDragEnd={endDrag}
                   >
-                    이름 변경
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="danger"
-                    disabled={disabled}
-                    aria-label={`${name} 삭제`}
-                    onClick={() => void save(() => deleteAttachmentDepartment(id))}
-                  >
-                    삭제
-                  </Button>
+                    <span aria-hidden="true">⋮⋮</span>
+                    {name}
+                  </span>
+                  <div className="department-row-actions">
+                    <Button
+                      type="button"
+                      className="department-step"
+                      disabled={orderDisabled || index === 0}
+                      aria-label={`${name} 위로 이동`}
+                      title="위로 이동"
+                      onClick={() => move(id, index - 1)}
+                    >
+                      ↑
+                    </Button>
+                    <Button
+                      type="button"
+                      className="department-step"
+                      disabled={orderDisabled || index === ids.length - 1}
+                      aria-label={`${name} 아래로 이동`}
+                      title="아래로 이동"
+                      onClick={() => move(id, index + 2)}
+                    >
+                      ↓
+                    </Button>
+                    <Button
+                      type="button"
+                      disabled={disabled}
+                      aria-label={`${name} 이름 변경`}
+                      onClick={() => {
+                        setError('');
+                        setEditingId(id);
+                        setEditedName(name);
+                      }}
+                    >
+                      이름 변경
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="danger"
+                      disabled={disabled}
+                      aria-label={`${name} 삭제`}
+                      onClick={() => void save(() => deleteAttachmentDepartment(id))}
+                    >
+                      삭제
+                    </Button>
+                  </div>
                 </div>
               )}
             </li>

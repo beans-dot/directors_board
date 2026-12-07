@@ -1070,6 +1070,33 @@ async function handle(req, res, root, store) {
       });
       return;
     }
+    if (req.method === 'PUT' && pathname === '/admin/departments/order') {
+      requireAdmin(store, req);
+      const body = JSON.parse((await readBody(req, 1024 * 1024)).toString('utf8') || '{}');
+      const ids = body?.departmentIds;
+      const previous = body?.previousDepartmentIds;
+      if (!Array.isArray(ids) || !Array.isArray(previous) ||
+          ids.some((id) => typeof id !== 'string') || previous.some((id) => typeof id !== 'string')) {
+        fail(400, 'INVALID_INPUT', '정렬할 부서 목록을 확인해 주세요.');
+      }
+      const members = new Set(ids);
+      if (members.size !== ids.length || previous.length !== ids.length ||
+          new Set(previous).size !== previous.length || previous.some((id) => !members.has(id))) {
+        fail(400, 'INVALID_INPUT', '모든 부서를 한 번씩 포함해 주세요.');
+      }
+      const attachmentDepartments = store.tx(() => {
+        const current = store.departments();
+        if (current.length !== previous.length || current.some(({ id }, index) => id !== previous[index])) {
+          fail(409, 'CONFLICT', '다른 화면에서 부서 목록이 변경되었습니다. 최신 목록에서 순서를 다시 변경해 주세요.');
+        }
+        if (ids.every((id, index) => id === previous[index])) return current;
+        store.setDepartmentOrder(ids);
+        store.putSetting('treeRefreshAt', nowIso());
+        return store.departments();
+      });
+      sendJson(res, 200, { ok: true, data: { attachmentDepartments } });
+      return;
+    }
     const departmentRoute = pathname.match(/^\/admin\/departments(?:\/([^/]+))?$/);
     if (departmentRoute && (departmentRoute[1] ? ['PATCH', 'DELETE'].includes(req.method) : req.method === 'POST')) {
       requireAdmin(store, req);

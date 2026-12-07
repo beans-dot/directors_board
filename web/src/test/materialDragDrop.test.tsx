@@ -2,7 +2,7 @@ import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within }
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createAttachmentDepartment, deleteAttachmentDepartment, loadAdminHome, moveMaterialToDepartment,
-  renameAttachmentDepartment, reorderMaterialFiles, uploadMaterialFile,
+  renameAttachmentDepartment, reorderAttachmentDepartments, reorderMaterialFiles, uploadMaterialFile,
 } from '../api/materials';
 import type { AdminSettings } from '../api/types';
 import { MaterialsTab } from '../components/admin/MaterialsTab';
@@ -17,6 +17,7 @@ vi.mock('../api/materials', async () => ({
   loadAdminHome: vi.fn(),
   moveMaterialToDepartment: vi.fn(),
   renameAttachmentDepartment: vi.fn(),
+  reorderAttachmentDepartments: vi.fn(),
   reorderMaterialFiles: vi.fn(),
   uploadMaterialFile: vi.fn(),
 }));
@@ -70,6 +71,24 @@ function departmentGroup(name: string) {
   return within(screen.getByRole('region', { name: '별첨' })).getByRole('group', { name });
 }
 
+const offices = [
+  { id: 'office-A', name: '국제교류처' },
+  { id: 'office-B', name: '국제협력처' },
+  { id: 'office-C', name: '대학혁신처' },
+];
+
+function renderDepartmentOrder() {
+  const meeting = settings.meetings![0];
+  const files = ['나.pdf', '가.pdf'].map((name, index) => ({
+    id: name, name, category: '별첨', department: offices[0].id, sortOrder: index + 1, size: 100,
+  }));
+  useAdmin.setState({ settings: { ...settings, meetings: [{ ...meeting, files }], attachmentDepartments: offices } });
+  render(<MaterialsTab />);
+  const summary = screen.getByText('별첨 부서 관리');
+  fireEvent.click(summary);
+  return within(summary.closest('details')!);
+}
+
 function setRowBounds() {
   ['f1', 'f2', 'f3', 'f4'].forEach((id, index) => {
     row(`${id}.pdf`).getBoundingClientRect = () => new DOMRect(0, 100 + index * 40, 600, 40);
@@ -85,6 +104,7 @@ describe('material bucket drag and drop', () => {
     vi.mocked(createAttachmentDepartment).mockReset();
     vi.mocked(deleteAttachmentDepartment).mockReset();
     vi.mocked(renameAttachmentDepartment).mockReset();
+    vi.mocked(reorderAttachmentDepartments).mockReset();
     vi.mocked(uploadMaterialFile).mockReset().mockResolvedValue();
     vi.mocked(moveMaterialToDepartment).mockReset().mockResolvedValue();
     vi.mocked(reorderMaterialFiles).mockReset().mockResolvedValue();
@@ -163,6 +183,81 @@ describe('material bucket drag and drop', () => {
     expect(deleteAttachmentDepartment).toHaveBeenCalledExactlyOnceWith(added.id);
     expect(useAdmin.getState().settings?.attachmentDepartments).toEqual([]);
     expect(refreshTree).toHaveBeenCalledTimes(2);
+  });
+
+  it('saves arrow moves immediately and updates the upload folders while keeping each file number', async () => {
+    const [first, second, last] = offices;
+    const reordered = [second, first, last];
+    const originalIds = offices.map(({ id }) => id);
+    const reorderedIds = reordered.map(({ id }) => id);
+    vi.mocked(reorderAttachmentDepartments).mockResolvedValueOnce(reordered).mockResolvedValueOnce(offices);
+    const editor = renderDepartmentOrder();
+    const upload = within(screen.getByRole('region', { name: '별첨' }));
+    const list = editor.getByRole('list', { name: '별첨 부서 순서' });
+    const rows = offices.map(({ name }) => editor.getByText(name).closest('li')!);
+    const move = (name: string) => editor.getByRole<HTMLButtonElement>('button', { name });
+    expect(move(first.name + ' 위로 이동').disabled).toBe(true);
+    expect(move(last.name + ' 아래로 이동').disabled).toBe(true);
+    fireEvent.click(move(first.name + ' 아래로 이동'));
+    await settled();
+    expect(reorderAttachmentDepartments).toHaveBeenCalledExactlyOnceWith(reorderedIds, originalIds);
+    expect(within(list).getAllByRole('listitem')).toEqual([rows[1], rows[0], rows[2]]);
+    expect(upload.getAllByRole('group')).toEqual(reordered.map(({ name }) => departmentGroup(name)));
+    expect(within(row('나.pdf')).getByText('1.')).toBeTruthy();
+    expect(within(row('가.pdf')).getByText('2.')).toBeTruthy();
+    fireEvent.click(move(first.name + ' 위로 이동'));
+    await settled();
+    expect(reorderAttachmentDepartments).toHaveBeenNthCalledWith(2, originalIds, reorderedIds);
+    expect(upload.getAllByRole('group')).toEqual(offices.map(({ name }) => departmentGroup(name)));
+    expect(refreshTree).toHaveBeenCalledTimes(2);
+    expect(reorderMaterialFiles).not.toHaveBeenCalled();
+    expect(moveMaterialToDepartment).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { source: 2, target: 1, y: 103, edge: 'before', order: [0, 2, 1] },
+    { source: 0, target: 2, y: 139, edge: 'after', order: [1, 2, 0] },
+  ])('previews the $edge edge and saves the matching department order on drop', async ({ source, target, y, edge, order }) => {
+    const result = order.map((index) => offices[index]);
+    vi.mocked(reorderAttachmentDepartments).mockResolvedValue(result);
+    const editor = renderDepartmentOrder();
+    const handle = editor.getByTitle(offices[source].name + ' 드래그로 순서 변경');
+    const targetRow = editor.getByText(offices[target].name).closest('li')!;
+    targetRow.getBoundingClientRect = () => new DOMRect(0, 100, 600, 40);
+    const data = transfer();
+    fireEvent.dragStart(handle, { dataTransfer: data });
+    dragAt('dragOver', targetRow, data, y);
+    expect(targetRow.getAttribute('data-drop-position')).toBe(edge);
+    expect(reorderAttachmentDepartments).not.toHaveBeenCalled();
+    dragAt('drop', targetRow, data, y);
+    await settled();
+    expect(reorderAttachmentDepartments).toHaveBeenCalledExactlyOnceWith(
+      result.map(({ id }) => id), offices.map(({ id }) => id),
+    );
+    expect(targetRow.hasAttribute('data-drop-position')).toBe(false);
+    expect(useAdmin.getState().settings?.attachmentDepartments).toEqual(result);
+    expect(uploadMaterialFile).not.toHaveBeenCalled();
+  });
+
+  it('displays the conflict and uses the latest server order for the next move', async () => {
+    const [a, b, c] = offices;
+    const concurrent = [c, a, b];
+    const result = [a, c, b];
+    const editor = renderDepartmentOrder();
+    const latest = { ...useAdmin.getState().settings!, attachmentDepartments: concurrent };
+    vi.mocked(loadAdminHome).mockResolvedValue({ settings: latest, access: [], devices: [] });
+    vi.mocked(reorderAttachmentDepartments)
+      .mockRejectedValueOnce(new Error('다른 화면에서 부서 순서를 바꿨습니다.'))
+      .mockResolvedValueOnce(result);
+    fireEvent.click(editor.getByRole('button', { name: a.name + ' 아래로 이동' }));
+    await settled();
+    expect(editor.getByRole('alert').textContent).toContain('다른 화면에서 부서 순서를 바꿨습니다.');
+    expect(reorderAttachmentDepartments).toHaveBeenCalledTimes(1);
+    expect(useAdmin.getState().settings?.attachmentDepartments).toEqual(concurrent);
+    fireEvent.click(editor.getByRole('button', { name: a.name + ' 위로 이동' }));
+    await settled();
+    expect(reorderAttachmentDepartments).toHaveBeenNthCalledWith(2, [a.id, c.id, b.id], [c.id, a.id, b.id]);
+    expect(editor.queryByRole('alert')).toBeNull();
   });
 
   it('uses the saved full names and stable IDs for existing files, uploads and moves after a rename', async () => {

@@ -310,31 +310,35 @@ export async function moveMaterialToDepartment(fileId: string, department: strin
 }
 
 async function updateDepartmentList(
-  method: 'POST' | 'PATCH' | 'DELETE',
+  method: 'POST' | 'PATCH' | 'DELETE' | 'PUT',
   id?: string,
-  name?: string,
+  body?: { name: string } | { departmentIds: string[]; previousDepartmentIds: string[] },
 ): Promise<AttachmentDepartment[]> {
   const path = id === undefined ? '' : `/${encodeURIComponent(id)}`;
   const response = await fetch(`${BASE}/admin/departments${path}`, {
     method,
     credentials: 'include',
-    headers: requestHeaders(name === undefined ? undefined : { 'Content-Type': 'application/json' }),
-    body: name === undefined ? undefined : JSON.stringify({ name }),
+    headers: requestHeaders(body && { 'Content-Type': 'application/json' }),
+    body: body && JSON.stringify(body),
   });
   const data = await readJson<{ attachmentDepartments: AttachmentDepartment[] }>(response);
   return data.attachmentDepartments;
 }
 
 export function createAttachmentDepartment(name: string) {
-  return updateDepartmentList('POST', undefined, name);
+  return updateDepartmentList('POST', undefined, { name });
 }
 
 export function renameAttachmentDepartment(id: string, name: string) {
-  return updateDepartmentList('PATCH', id, name);
+  return updateDepartmentList('PATCH', id, { name });
 }
 
 export function deleteAttachmentDepartment(id: string) {
   return updateDepartmentList('DELETE', id);
+}
+
+export function reorderAttachmentDepartments(departmentIds: string[], previousDepartmentIds: string[]) {
+  return updateDepartmentList('PUT', 'order', { departmentIds, previousDepartmentIds });
 }
 
 export async function setMaterialChangeNotice(fileId: string, enabled: boolean): Promise<ChangeNotice[]> {
