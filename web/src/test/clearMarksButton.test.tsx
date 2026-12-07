@@ -2,14 +2,14 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Annotation, DriveNode } from '../api/types';
 import { PdfViewer } from '../components/viewer/PdfViewer';
-import { clearFileMarks } from '../services/runtime';
+import { clearFileMarks, downloadOpenFile } from '../services/runtime';
 import { useMemoStore } from '../state/memo';
 import { useViewer } from '../state/viewer';
 import { useTree } from '../state/tree';
 
 vi.mock('../services/runtime', async () => {
   const actual = await vi.importActual<typeof import('../services/runtime')>('../services/runtime');
-  return { ...actual, clearFileMarks: vi.fn(async () => 2) };
+  return { ...actual, clearFileMarks: vi.fn(async () => 2), downloadOpenFile: vi.fn(async () => undefined) };
 });
 
 const file: DriveNode = {
@@ -48,11 +48,12 @@ describe('clear marks button', () => {
     useTree.setState({ folders: [] });
   });
 
-  it('says the download keeps memos and marks', () => {
+  it('downloads the current PDF with its memos and marks', () => {
     render(<PdfViewer />);
-    expect(screen.getByRole('button', { name: '이 자료 내려받기' }).getAttribute('title')).toBe(
-      '메모, 필기 등이 함께 다운로드 됩니다',
-    );
+    const download = screen.getByRole('button', { name: '이 자료 내려받기' });
+    expect(download.getAttribute('title')).toBe('메모, 필기 등이 함께 다운로드 됩니다');
+    fireEvent.click(download);
+    expect(downloadOpenFile).toHaveBeenCalledWith(file.id, file.name);
   });
 
   it('places the converted original download directly after the PDF download', () => {

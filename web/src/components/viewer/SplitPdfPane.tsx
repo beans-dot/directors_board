@@ -220,7 +220,7 @@ export function SplitPdfPane() {
               <Spinner /> 자료를 여는 중…
             </div>
           )}
-          {!doc && !loading && <EmptyState stage>이 영역으로 PDF를 끌어 오세요</EmptyState>}
+          {!doc && !loading && <EmptyState stage>자료 폴더에서 PDF를 이 영역으로 끌어오세요</EmptyState>}
           {doc && fitted && (
             <PdfPageRows
               pageCount={pageCount}

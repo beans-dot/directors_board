@@ -2,6 +2,8 @@ import { useApp } from '../../state/app';
 import { FolderTree } from '../tree/FolderTree';
 import { RefreshButton } from '../tree/RefreshButton';
 
+const downloadLabel = '전체 회의자료 내려받기';
+
 function PanelChevron({ open }: { open: boolean }) {
   return (
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
@@ -29,6 +31,8 @@ export function LeftPanel() {
             <button
               className="send-launch"
               type="button"
+              aria-label={downloadLabel}
+              title="메모와 필기를 포함한 회의자료를 이 기기에 저장합니다."
               onClick={() => {
                 if (!navigator.onLine) {
                   useApp.getState().toast('인터넷 연결 후 다시 시도');
@@ -40,10 +44,7 @@ export function LeftPanel() {
               id="open-send"
             >
               <img src="/assets/send-meeting.svg" alt="" />
-              <span className="send-launch-copy">
-                <strong>전체 회의자료 내려받기</strong>
-                <small>메모와 필기를 포함한 회의자료를 이 기기에 저장합니다</small>
-              </span>
+              <span className="send-launch-copy">{downloadLabel}</span>
             </button>
           </div>
           <div className="panel-title">

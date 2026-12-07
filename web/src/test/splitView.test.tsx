@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parsePdfDrag, pdfDragPayload } from '../domain/pdfDrag';
 import { PdfViewer } from '../components/viewer/PdfViewer';
@@ -17,6 +17,7 @@ const file: DriveNode = {
 
 describe('split pdf view', () => {
   afterEach(() => {
+    cleanup();
     useSplit.setState({
       open: false,
       ratio: 0.5,
@@ -32,35 +33,40 @@ describe('split pdf view', () => {
     useViewer.setState({ doc: null, file: null, local: null, loading: false, tool: 'select', findOpen: false });
   });
 
-  it('moves the mark tools beside the thumbnails and the find tool to the next row', () => {
+  it('puts the document views and download after zoom and before the remaining tools', () => {
+    useViewer.setState({ file });
     render(<PdfViewer />);
-    const rows = document.querySelectorAll('.toolbar-row');
-    const thumbs = screen.getByRole('button', { name: '썸네일' });
-    const select = screen.getByRole('button', { name: '선택' });
-    const find = screen.getByRole('button', { name: '찾기' });
-    const split = screen.getByRole('button', { name: 'PDF 2개 보기' });
+    const toolbar = within(screen.getByRole('group', { name: 'PDF 도구 모음' }));
+    const button = (name: string) => toolbar.getByRole('button', { name });
+    const split = button('PDF 2개 보기');
+    const download = button('이 자료 내려받기');
+    const controls = [
+      toolbar.getByRole('textbox', { name: '확대 비율' }),
+      button('확대'),
+      split,
+      button('한 장 보기'),
+      button('두 장 보기'),
+      download,
+    ];
     expect(split.getAttribute('aria-pressed')).toBe('false');
-    expect(split.querySelector('.split-switch')).toBeTruthy();
-    expect(rows[0]?.contains(thumbs)).toBe(true);
-    expect(rows[0]?.contains(select)).toBe(true);
-    expect(rows[0]?.contains(screen.getByRole('button', { name: '지우개' }))).toBe(true);
-    expect(rows[1]?.contains(find)).toBe(true);
-    expect(rows[1]?.contains(split)).toBe(true);
-    expect(thumbs.compareDocumentPosition(select) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(find.compareDocumentPosition(split) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    for (const [index, control] of controls.slice(1).entries()) {
+      expect(controls[index].compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    for (const label of ['폭맞춤', '높이맞춤', '썸네일', '선택', '메모', '형광펜', '밑줄', '손글씨', '지우개', '필기 모두 지우기', '찾기']) {
+      expect(download.compareDocumentPosition(button(label)) & Node.DOCUMENT_POSITION_FOLLOWING, label).toBeTruthy();
+    }
   });
 
   it('splits the viewer and explains how to drop a pdf', () => {
     render(<PdfViewer />);
     fireEvent.click(screen.getByRole('button', { name: 'PDF 2개 보기' }));
     expect(screen.getByRole('button', { name: 'PDF 2개 보기' }).getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByText('자료 폴더 영역에서 보고싶은 PDF를 아래 영역으로 드래그 하세요')).toBeTruthy();
     expect(screen.getByRole('region', { name: '오른쪽 PDF' })).toBeTruthy();
     expect(screen.getByRole('separator', { name: '영역 너비' })).toBeTruthy();
-    expect(screen.getAllByText('이 영역으로 PDF를 끌어 오세요').length).toBe(2);
+    expect(screen.getAllByText('자료 폴더에서 PDF를 이 영역으로 끌어오세요')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: 'PDF 2개 보기' }));
     expect(screen.getByRole('button', { name: 'PDF 2개 보기' }).getAttribute('aria-pressed')).toBe('false');
-    expect(screen.queryByText('자료 폴더 영역에서 보고싶은 PDF를 아래 영역으로 드래그 하세요')).toBeNull();
+    expect(screen.queryByText('자료 폴더에서 PDF를 이 영역으로 끌어오세요')).toBeNull();
   });
 
   it('shows a closable tab with its own page and zoom controls for each open pdf', () => {

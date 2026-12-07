@@ -361,108 +361,15 @@ export function PdfViewer() {
 
   return (
     <div className="viewer-column">
-      <div className="toolbar">
+      <div className="toolbar" role="group" aria-label="PDF 도구 모음">
         <div className="toolbar-row">
           {!splitOpen && <ZoomControls />}
-          {!splitOpen && <span className="tool-split" />}
-          {!splitOpen && (
-            <div className="tool-group">
-              <ToolButton label="폭맞춤" on={fit === 'width'} onClick={() => chooseFit('width')}>
-                <IconFitWidth />
-              </ToolButton>
-              <ToolButton label="높이맞춤" on={fit === 'height'} onClick={() => chooseFit('height')}>
-                <IconFitPage />
-              </ToolButton>
-              <ToolButton
-                label="썸네일"
-                on={thumbOpen}
-                onClick={() => useViewer.getState().patch({ thumbOpen: !thumbOpen })}
-              >
-                <IconThumbs />
-              </ToolButton>
-            </div>
-          )}
-          {!splitOpen && <span className="tool-split" />}
-          <div className="tool-group">
-            <ToolButton label="선택" on={tool === 'select'} onClick={() => chooseTool('select')}>
-              <IconSelect />
-            </ToolButton>
-            <ToolButton label="메모" on={tool === 'pin'} onClick={() => chooseTool('pin')}>
-              <IconNote />
-            </ToolButton>
-            <ToolButton label="형광펜" on={tool === 'highlight'} onClick={() => chooseTool('highlight')}>
-              <IconHighlight />
-            </ToolButton>
-            <ToolButton label="밑줄" on={tool === 'underline'} onClick={() => chooseTool('underline')}>
-              <IconUnderline />
-            </ToolButton>
-            <ToolButton label="손글씨" on={tool === 'ink'} onClick={() => chooseTool('ink')}>
-              <IconPen />
-            </ToolButton>
-            <ToolButton label="지우개" on={tool === 'erase'} onClick={() => chooseTool('erase')}>
-              <IconEraser />
-            </ToolButton>
-            <ToolButton
-              label="필기 모두 지우기"
-              hint="메모는 남기고 형광펜, 밑줄, 손글씨를 모두 지웁니다."
-              disabled={!file || readOnly}
-              onClick={askClearMarks}
-            >
-              <IconClearMarks />
-            </ToolButton>
-          </div>
-          {(tool === 'highlight' || tool === 'underline' || tool === 'ink') && (
-            <>
-              <span className="tool-split" />
-              <div className="tool-group" role="group" aria-label="색">
-                {MARK_COLORS.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`color-dot${color === item.id ? ' on' : ''}`}
-                    title={item.label}
-                    aria-label={item.label}
-                    style={{ background: item.hex }}
-                    onClick={() => useViewer.getState().patch({ color: item.id })}
-                  />
-                ))}
-              </div>
-            </>
-          )}
-          {showVersions && (
-            <>
-              <span className="tool-split" />
-              <select
-                className="version-select"
-                aria-label="버전"
-                value={viewingKey}
-                onChange={(event) => {
-                  void openStoredVersion(event.target.value);
-                }}
-              >
-                <option value="">현재 버전</option>
-                {versions.map((version) => (
-                  <option key={version.blobKey} value={version.blobKey}>
-                    {pdfVersionLabel(version.replacedAt)}
-                  </option>
-                ))}
-              </select>
-            </>
-          )}
-        </div>
-        <div className="toolbar-row">
-          <div className="tool-group">
-            <ToolButton label="찾기" on={findOpen} onClick={() => useViewer.getState().patch({ findOpen: !findOpen })}>
-              <IconFind />
-            </ToolButton>
-            <FindBar />
-          </div>
-          <span className="tool-split" />
           <button
             type="button"
             className={`split-toggle${splitOpen ? ' on' : ''}`}
             aria-pressed={splitOpen}
             aria-label="PDF 2개 보기"
+            title="두 PDF를 나란히 보기"
             onClick={toggleSplit}
           >
             <span>PDF 2개 보기</span>
@@ -491,7 +398,99 @@ export function PdfViewer() {
             </button>
           )}
           {file && <OriginalDownloadButton file={file} />}
-          {splitOpen && <p className="split-hint">자료 폴더 영역에서 보고싶은 PDF를 아래 영역으로 드래그 하세요</p>}
+          <div className="toolbar-tools">
+            {!splitOpen && (
+              <div className="tool-group">
+                <ToolButton label="폭맞춤" on={fit === 'width'} onClick={() => chooseFit('width')}>
+                  <IconFitWidth />
+                </ToolButton>
+                <ToolButton label="높이맞춤" on={fit === 'height'} onClick={() => chooseFit('height')}>
+                  <IconFitPage />
+                </ToolButton>
+                <ToolButton
+                  label="썸네일"
+                  on={thumbOpen}
+                  onClick={() => useViewer.getState().patch({ thumbOpen: !thumbOpen })}
+                >
+                  <IconThumbs />
+                </ToolButton>
+              </div>
+            )}
+            {!splitOpen && <span className="tool-split" />}
+            <div className="tool-group">
+              <ToolButton label="선택" on={tool === 'select'} onClick={() => chooseTool('select')}>
+                <IconSelect />
+              </ToolButton>
+              <ToolButton label="메모" on={tool === 'pin'} onClick={() => chooseTool('pin')}>
+                <IconNote />
+              </ToolButton>
+              <ToolButton label="형광펜" on={tool === 'highlight'} onClick={() => chooseTool('highlight')}>
+                <IconHighlight />
+              </ToolButton>
+              <ToolButton label="밑줄" on={tool === 'underline'} onClick={() => chooseTool('underline')}>
+                <IconUnderline />
+              </ToolButton>
+              <ToolButton label="손글씨" on={tool === 'ink'} onClick={() => chooseTool('ink')}>
+                <IconPen />
+              </ToolButton>
+              <ToolButton label="지우개" on={tool === 'erase'} onClick={() => chooseTool('erase')}>
+                <IconEraser />
+              </ToolButton>
+              <ToolButton
+                label="필기 모두 지우기"
+                hint="메모는 남기고 형광펜, 밑줄, 손글씨를 모두 지웁니다."
+                disabled={!file || readOnly}
+                onClick={askClearMarks}
+              >
+                <IconClearMarks />
+              </ToolButton>
+            </div>
+            {(tool === 'highlight' || tool === 'underline' || tool === 'ink') && (
+              <>
+                <span className="tool-split" />
+                <div className="tool-group" role="group" aria-label="색">
+                  {MARK_COLORS.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`color-dot${color === item.id ? ' on' : ''}`}
+                      title={item.label}
+                      aria-label={item.label}
+                      style={{ background: item.hex }}
+                      onClick={() => useViewer.getState().patch({ color: item.id })}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
+            {showVersions && (
+              <>
+                <span className="tool-split" />
+                <select
+                  className="version-select"
+                  aria-label="버전"
+                  value={viewingKey}
+                  onChange={(event) => {
+                    void openStoredVersion(event.target.value);
+                  }}
+                >
+                  <option value="">현재 버전</option>
+                  {versions.map((version) => (
+                    <option key={version.blobKey} value={version.blobKey}>
+                      {pdfVersionLabel(version.replacedAt)}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+            <span className="tool-split" />
+            <div className="tool-group">
+              <ToolButton label="찾기" on={findOpen} onClick={() => useViewer.getState().patch({ findOpen: !findOpen })}>
+                <IconFind />
+              </ToolButton>
+              <FindBar />
+            </div>
+          </div>
         </div>
       </div>
       {splitOpen ? (
@@ -523,7 +522,7 @@ export function PdfViewer() {
                     <Spinner /> 자료를 여는 중…
                   </div>
                 )}
-                {!doc && !loading && <EmptyState stage>이 영역으로 PDF를 끌어 오세요</EmptyState>}
+                {!doc && !loading && <EmptyState stage>자료 폴더에서 PDF를 이 영역으로 끌어오세요</EmptyState>}
                 {doc && fitted && (
                   <PdfPageRows
                     key={doc.fingerprints?.[0] || 'pdf'}
