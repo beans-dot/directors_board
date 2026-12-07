@@ -1228,6 +1228,32 @@ select:focus-visible {
   border-radius: 999px;
   background: #d0d5dd;
 }
+.page-layout-toggle {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--card-line);
+  border-radius: 999px;
+  background: #fff;
+}
+.page-layout-toggle button {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.page-layout-toggle button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.page-layout-toggle button:hover {
+  background: var(--accent-soft);
+}
 .split-switch::after {
   content: '';
   position: absolute;
@@ -1331,6 +1357,25 @@ select:focus-visible {
   display: block;
   width: 100%;
   height: auto;
+}
+.pdf-spread {
+  display: grid;
+  grid-template-columns: max-content max-content;
+  align-items: start;
+  gap: 12px;
+  width: max-content;
+  min-height: 1px;
+  margin: 0 auto 16px;
+}
+.pdf-spread > .pdf-page {
+  margin: 0;
+}
+.pdf-spread:has(.pdf-spread-blank) {
+  grid-template-columns: repeat(2, 1fr);
+}
+.pdf-spread-blank {
+  width: 100%;
+  min-width: 0;
 }
 .memo-layer {
   position: absolute;

@@ -1,6 +1,6 @@
 import { cleanup, render, waitFor } from '@testing-library/react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PdfPage } from '../components/viewer/PdfPage';
 import { useViewer } from '../state/viewer';
 
@@ -85,5 +85,36 @@ describe('pdf page drawing', () => {
     expect(events.indexOf('cancel')).toBeLessThan(secondWidth);
     expect(events.indexOf('render', events.indexOf('render') + 1)).toBeGreaterThan(secondWidth);
     expect(tasks).toHaveLength(2);
+  });
+
+  it('reserves the correct size of an offscreen page without drawing its canvas', async () => {
+    const renderPage = vi.fn();
+    const getContext = vi.fn(() => ({}));
+    HTMLCanvasElement.prototype.getContext = getContext as unknown as HTMLCanvasElement['getContext'];
+    const previousObserver = globalThis.IntersectionObserver;
+    globalThis.IntersectionObserver = class {
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof IntersectionObserver;
+    try {
+      const doc = {
+        getPage: async () => ({
+          rotate: 0,
+          getViewport: ({ scale }: { scale: number }) => ({ width: 200 * scale, height: 300 * scale }),
+          render: renderPage,
+        }),
+      } as unknown as PDFDocumentProxy;
+      useViewer.setState({ page: 1 });
+      const view = render(<PdfPage doc={doc} pageNumber={10} scale={0.5} />);
+      await waitFor(() => expect((view.container.querySelector('.pdf-page') as HTMLElement).style.width).toBe('100px'));
+      expect((view.container.querySelector('.pdf-page') as HTMLElement).style.height).toBe('150px');
+      expect(getContext).not.toHaveBeenCalled();
+      expect(renderPage).not.toHaveBeenCalled();
+      view.rerender(<PdfPage doc={doc} pageNumber={10} scale={1} />);
+      await waitFor(() => expect((view.container.querySelector('.pdf-page') as HTMLElement).style.width).toBe('200px'));
+      expect(renderPage).not.toHaveBeenCalled();
+    } finally {
+      globalThis.IntersectionObserver = previousObserver;
+    }
   });
 });

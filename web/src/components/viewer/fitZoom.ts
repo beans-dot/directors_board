@@ -1,3 +1,5 @@
+import { SPREAD_GAP_PX } from './pageLayout';
+
 export type PageFit = 'width' | 'height';
 export type StoredFit = PageFit | 'custom' | 'single';
 
@@ -41,17 +43,22 @@ export function scrollbarThickness(): number {
 }
 
 /** Space the page content can occupy inside the scrollport. */
-export function fitTargetBox(scroller: HTMLElement): Omit<PageFitInput, 'mode' | 'pageWidth' | 'pageHeight' | 'pageCount'> {
+export function fitTargetBox(
+  scroller: HTMLElement,
+  columns = 1,
+): Omit<PageFitInput, 'mode' | 'pageWidth' | 'pageHeight' | 'pageCount'> {
   const style = getComputedStyle(scroller);
   const padX = px(style.paddingLeft) + px(style.paddingRight);
   const padY = px(style.paddingTop) + px(style.paddingBottom);
   const page = scroller.querySelector('.pdf-page');
   const pageStyle = page instanceof HTMLElement ? getComputedStyle(page) : null;
+  const spread = scroller.querySelector('.pdf-spread');
+  const rowStyle = spread instanceof HTMLElement ? getComputedStyle(spread) : pageStyle;
   const borderX = pageStyle ? px(pageStyle.borderLeftWidth) + px(pageStyle.borderRightWidth) : PAGE_BORDER_PX;
   const borderY = pageStyle ? px(pageStyle.borderTopWidth) + px(pageStyle.borderBottomWidth) : PAGE_BORDER_PX;
-  const marginY = pageStyle ? px(pageStyle.marginTop) + px(pageStyle.marginBottom) : PAGE_MARGIN_Y_PX;
+  const marginY = rowStyle ? px(rowStyle.marginTop) + px(rowStyle.marginBottom) : PAGE_MARGIN_Y_PX;
   return {
-    viewWidth: scroller.clientWidth - padX - borderX,
+    viewWidth: scroller.clientWidth - padX - borderX * columns - SPREAD_GAP_PX * (columns - 1),
     viewHeight: scroller.clientHeight - padY - borderY - marginY,
     reservedX: Math.max(0, scroller.offsetWidth - scroller.clientWidth),
     reservedY: Math.max(0, scroller.offsetHeight - scroller.clientHeight),

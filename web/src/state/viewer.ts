@@ -3,6 +3,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { DriveNode, LocalFile } from '../api/types';
 import type { MarkColorId } from '../domain/colors';
 import type { FindHit } from '../domain/pdfFind';
+import type { PdfPageLayout } from '../components/viewer/pageLayout';
 
 export type MemoTool = 'select' | 'pin' | 'highlight' | 'underline' | 'ink' | 'erase';
 
@@ -12,6 +13,7 @@ interface ViewerState {
   doc: PDFDocumentProxy | null;
   page: number;
   pageCount: number;
+  pageLayout: PdfPageLayout;
   zoom: number;
   fit: 'width' | 'height' | 'custom' | 'single';
   tool: MemoTool;
@@ -35,6 +37,7 @@ export const useViewer = create<ViewerState>((set) => ({
   doc: null,
   page: 1,
   pageCount: 0,
+  pageLayout: 'single',
   zoom: 1,
   fit: 'width',
   tool: 'select',

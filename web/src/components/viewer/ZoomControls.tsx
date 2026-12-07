@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useViewer } from '../../state/viewer';
 import { IconNext, IconPrev, IconZoomIn, IconZoomOut, ToolButton } from './ToolIcons';
 import { clampZoom } from './wheelZoom';
+import { adjacentPage } from './pageLayout';
 
 function percentOf(zoom: number) {
   return Math.round(zoom * 100);
@@ -27,6 +28,7 @@ export function ZoomControls({
   const storeZoom = useViewer((state) => state.zoom);
   const storePage = useViewer((state) => state.page);
   const storePageCount = useViewer((state) => state.pageCount);
+  const pageLayout = useViewer((state) => state.pageLayout);
   const controlled = onZoom !== undefined;
   const zoom = controlled ? (zoomProp ?? storeZoom) : storeZoom;
   const page = controlled ? (pageProp ?? storePage) : storePage;
@@ -73,7 +75,10 @@ export function ZoomControls({
 
   return (
     <div className="tool-group">
-      <ToolButton label="이전 페이지" onClick={() => setPage(Math.max(1, pageRef.current - 1))}>
+      <ToolButton
+        label="이전 페이지"
+        onClick={() => setPage(adjacentPage(pageRef.current, pageCountRef.current, pageLayout, -1))}
+      >
         <IconPrev />
       </ToolButton>
       <label className="page-field">
@@ -87,7 +92,10 @@ export function ZoomControls({
         />
         <span>/ {pageCount || 0}</span>
       </label>
-      <ToolButton label="다음 페이지" onClick={() => setPage(Math.min(pageCountRef.current, pageRef.current + 1))}>
+      <ToolButton
+        label="다음 페이지"
+        onClick={() => setPage(adjacentPage(pageRef.current, pageCountRef.current, pageLayout, 1))}
+      >
         <IconNext />
       </ToolButton>
       <ToolButton label="축소" onClick={() => setZoom(zoomNow() - 0.25)}>

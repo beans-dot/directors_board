@@ -62,7 +62,6 @@ export function PlainPdfPage({
   }, [pageNumber]);
 
   useEffect(() => {
-    if (!near) return;
     let cancel = false;
     void (async () => {
       const page = await doc.getPage(pageNumber);
@@ -71,6 +70,8 @@ export function PlainPdfPage({
       const viewport = page.getViewport({ scale: scale * ratio });
       const cssWidth = viewport.width / ratio;
       const cssHeight = viewport.height / ratio;
+      setBox({ width: cssWidth, height: cssHeight, rotate: page.rotate });
+      if (!near) return;
       const canvas = canvasRef.current;
       if (!canvas || cancel) return;
       const previous = renderTaskRef.current;
@@ -89,7 +90,6 @@ export function PlainPdfPage({
       canvas.style.height = `${cssHeight}px`;
       const context = canvas.getContext('2d');
       if (!context || cancel) return;
-      setBox({ width: cssWidth, height: cssHeight, rotate: page.rotate });
       const task = page.render({ canvasContext: context, viewport });
       renderTaskRef.current = task;
       try {
@@ -115,8 +115,15 @@ export function PlainPdfPage({
       style={box.width > 0 ? { width: box.width, height: box.height } : undefined}
     >
       {near && <canvas ref={canvasRef} />}
-      {file && box.width > 0 && (
-        <MemoLayer page={pageNumber} rotate={box.rotate} width={box.width} height={box.height} file={file} readOnly={false} />
+      {near && file && box.width > 0 && (
+        <MemoLayer
+          page={pageNumber}
+          rotate={box.rotate}
+          width={box.width}
+          height={box.height}
+          file={file}
+          readOnly={false}
+        />
       )}
     </div>
   );

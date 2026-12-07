@@ -3,6 +3,7 @@ import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import { MemoLayer } from '../memo/MemoLayer';
 import { useViewer } from '../../state/viewer';
 import { clearPageVisibility, markPageFromObserver, notePageVisibility, scrollFindHit } from './pageScroll';
+import { spreadStart } from './pageLayout';
 
 function renderWasCancelled(error: unknown): boolean {
   return error instanceof Error && error.name === 'RenderingCancelledException';
@@ -21,18 +22,29 @@ export function PdfPage({ doc, pageNumber, scale }: { doc: PDFDocumentProxy; pag
   useEffect(() => {
     const node = wrapRef.current;
     if (!node) return;
-    const nearObserver = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) setNear(true);
-    }, { rootMargin: '800px' });
-    const pageObserver = new IntersectionObserver((entries) => {
-      const hit = entries[0];
-      if (!hit) return;
-      const best = notePageVisibility(pageNumber, hit.isIntersecting ? hit.intersectionRect.height : 0);
-      if (best && useViewer.getState().page !== best) {
-        markPageFromObserver();
-        useViewer.getState().patch({ page: best });
-      }
-    }, { threshold: [0, 0.1, 0.25, 0.5, 0.75, 1] });
+    const nearObserver = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setNear(true);
+      },
+      { rootMargin: '800px' },
+    );
+    const pageObserver = new IntersectionObserver(
+      (entries) => {
+        const hit = entries[0];
+        if (!hit) return;
+        let best = notePageVisibility(pageNumber, hit.isIntersecting ? hit.intersectionRect.height : 0);
+        const state = useViewer.getState();
+        if (best && state.pageLayout === 'spread') {
+          best = spreadStart(best);
+          if (spreadStart(state.page) === best) return;
+        }
+        if (best && useViewer.getState().page !== best) {
+          markPageFromObserver();
+          useViewer.getState().patch({ page: best });
+        }
+      },
+      { threshold: [0, 0.1, 0.25, 0.5, 0.75, 1] },
+    );
     nearObserver.observe(node);
     pageObserver.observe(node);
     return () => {
@@ -43,7 +55,6 @@ export function PdfPage({ doc, pageNumber, scale }: { doc: PDFDocumentProxy; pag
   }, [pageNumber]);
 
   useEffect(() => {
-    if (!visible) return;
     let cancel = false;
     void (async () => {
       const page = await doc.getPage(pageNumber);
@@ -52,6 +63,10 @@ export function PdfPage({ doc, pageNumber, scale }: { doc: PDFDocumentProxy; pag
       const viewport = page.getViewport({ scale: scale * ratio });
       const cssWidth = viewport.width / ratio;
       const cssHeight = viewport.height / ratio;
+      // Keep offscreen page geometry accurate without drawing its canvas.
+      // Default canvas dimensions would otherwise widen narrow two-page spreads.
+      setBox({ width: cssWidth, height: cssHeight, rotate: page.rotate });
+      if (!visible) return;
       const canvas = canvasRef.current;
       if (!canvas || cancel) return;
       // pdf.js flips the page upright once, on this canvas. Resizing or drawing again before that
@@ -72,7 +87,6 @@ export function PdfPage({ doc, pageNumber, scale }: { doc: PDFDocumentProxy; pag
       canvas.style.height = `${cssHeight}px`;
       const context = canvas.getContext('2d');
       if (!context || cancel) return;
-      setBox({ width: cssWidth, height: cssHeight, rotate: page.rotate });
       const task = page.render({ canvasContext: context, viewport });
       renderTaskRef.current = task;
       try {
@@ -109,8 +123,10 @@ export function PdfPage({ doc, pageNumber, scale }: { doc: PDFDocumentProxy; pag
       style={box.width > 0 ? { width: box.width, height: box.height } : undefined}
     >
       <canvas ref={canvasRef} />
-      <FindMarks pageNumber={pageNumber} width={box.width} height={box.height} />
-      {box.width > 0 && <MemoLayer page={pageNumber} rotate={box.rotate} width={box.width} height={box.height} />}
+      {visible && <FindMarks pageNumber={pageNumber} width={box.width} height={box.height} />}
+      {visible && box.width > 0 && (
+        <MemoLayer page={pageNumber} rotate={box.rotate} width={box.width} height={box.height} />
+      )}
     </div>
   );
 }

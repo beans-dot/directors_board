@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { PDFDocument } from 'pdf-lib';
 import { getDocument, type PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PdfViewer } from '../components/viewer/PdfViewer';
 import { pageFitZoom, zoomForStoredFit } from '../components/viewer/fitZoom';
 import { useSplit } from '../state/splitView';
@@ -110,6 +110,12 @@ describe('pdf viewer fit controls', () => {
   let doc: PDFDocumentProxy | null = null;
   let previousGetContext: HTMLCanvasElement['getContext'] | null = null;
   const descriptors = new Map<string, PropertyDescriptor | undefined>();
+
+  beforeEach(() => {
+    // jsdom does not provide the browser scrolling API used after the PDF fit settles.
+    descriptors.set('scrollTo', Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo'));
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: vi.fn() });
+  });
 
   afterEach(async () => {
     cleanup();

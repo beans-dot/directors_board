@@ -1,17 +1,38 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { showPdfVersionHistory } from '../../domain/changeNotice';
 import { marksToClear } from '../../domain/marks';
 import { findTextHits, type FindHit } from '../../domain/pdfFind';
 import { pdfVersionLabel } from '../../domain/pdfVersion';
-import { clearFileMarks, closeOpenPdf, downloadOpenFile, messageOf, openPdf, openStoredVersion } from '../../services/runtime';
+import {
+  clearFileMarks,
+  closeOpenPdf,
+  downloadOpenFile,
+  messageOf,
+  openPdf,
+  openStoredVersion,
+} from '../../services/runtime';
 import { useApp } from '../../state/app';
 import { useMemoStore } from '../../state/memo';
 import { useTree } from '../../state/tree';
 import { useViewer, type MemoTool } from '../../state/viewer';
 import { splitRatioFromDrag, useSplit } from '../../state/splitView';
 import { fitTargetBox, layoutFitMode, pageFitZoom, zoomForStoredFit, type PageFit } from './fitZoom';
-import { scrollFindHit, scrollToPdfPage, takePageFromObserver } from './pageScroll';
+import {
+  holdPageVisibility,
+  pausePageVisibility,
+  resetPageVisibility,
+  scrollFindHit,
+  scrollToPdfPage,
+  takePageFromObserver,
+} from './pageScroll';
 import { EmptyState } from '../common/EmptyState';
 import { Modal } from '../common/Modal';
 import { Spinner } from '../common/Spinner';
@@ -41,10 +62,13 @@ import { usePdfDrop } from './usePdfDrop';
 import { MARK_COLORS } from '../../domain/colors';
 import { Button } from '../common/Button';
 import { OriginalDownloadButton } from './OriginalDownloadButton';
+import { getLayoutViewport, type PdfPageLayout } from './pageLayout';
+import { PdfPageRows } from './PdfPageRows';
 
 export function PdfViewer() {
   const doc = useViewer((state) => state.doc);
   const pageCount = useViewer((state) => state.pageCount);
+  const pageLayout = useViewer((state) => state.pageLayout);
   const zoom = useViewer((state) => state.zoom);
   const fit = useViewer((state) => state.fit);
   const loading = useViewer((state) => state.loading);
@@ -60,17 +84,23 @@ export function PdfViewer() {
   const role = useApp((state) => state.profile?.role);
   const notices = useTree((state) => state.changeNotices);
   const versions = [...(local?.versions ?? [])].sort((a, b) => b.replacedAt.localeCompare(a.replacedAt));
-  const showVersions = showPdfVersionHistory({ role, notices, file, versionCount: versions.length });
+  const showVersions = showPdfVersionHistory({
+    role,
+    notices,
+    file,
+    versionCount: versions.length,
+  });
   const findQuery = useViewer((state) => state.findQuery);
   const findTick = useViewer((state) => state.findTick);
   const query = findQuery.trim();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const applyFitRef = useRef<(scroll: boolean) => Promise<void>>(async () => {});
-  const scrollAfterFit = useRef(false);
+  const applyFitRef = useRef<() => Promise<void>>(async () => {});
+  const [scrollRequest, setScrollRequest] = useState(0);
   const widthFromSplit = useRef(false);
   const splitRef = useRef<HTMLDivElement>(null);
   const splitDrag = useRef<{ startX: number; startRatio: number; width: number } | null>(null);
   const [fitDoc, setFitDoc] = useState<PDFDocumentProxy | null>(null);
+  const [fitLayout, setFitLayout] = useState(pageLayout);
   const [clearOpen, setClearOpen] = useState(false);
   const [splitDragging, setSplitDragging] = useState(false);
   const splitOpen = useSplit((state) => state.open);
@@ -78,7 +108,7 @@ export function PdfViewer() {
   const leftDrop = usePdfDrop((node) => {
     void openPdf(node);
   });
-  const fitted = !doc || fit === 'custom' || fitDoc === doc;
+  const fitted = !doc || fit === 'custom' || (fitDoc === doc && fitLayout === pageLayout);
 
   const chooseTool = (next: MemoTool) => {
     useViewer.getState().patch({ tool: next });
@@ -109,10 +139,6 @@ export function PdfViewer() {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [doc]);
 
-  useLayoutEffect(() => {
-    if (layoutFitMode(fit)) scrollAfterFit.current = true;
-  }, [doc, fit]);
-
   useCtrlWheelZoom(
     scrollRef,
     (deltaY) => {
@@ -129,34 +155,35 @@ export function PdfViewer() {
     if (!scroller) return;
     let cancel = false;
     let generation = 0;
-    const apply = async (scroll: boolean) => {
+    const apply = async () => {
       const token = ++generation;
       const state = useViewer.getState();
       const mode = layoutFitMode(state.fit);
       if (cancel || !state.doc || !mode) return;
       try {
-        const pageNumber = Math.min(Math.max(1, state.page), state.doc.numPages);
-        const pdfPage = await state.doc.getPage(pageNumber);
+        const viewport = await getLayoutViewport(state.doc, state.page, state.pageLayout);
         if (cancel || token !== generation || useViewer.getState().doc !== state.doc) return;
-        if (useViewer.getState().fit !== state.fit) return;
-        const viewport = pdfPage.getViewport({ scale: 1 });
-        const box = fitTargetBox(scroller);
+        if (useViewer.getState().fit !== state.fit || useViewer.getState().pageLayout !== state.pageLayout) return;
+        const box = fitTargetBox(scroller, viewport.columns);
         const next = zoomForStoredFit(
           state.fit,
           pageFitZoom({
             mode,
             pageWidth: viewport.width,
             pageHeight: viewport.height,
-            pageCount: state.doc.numPages,
+            pageCount: viewport.pageCount,
             ...box,
           }),
         );
         if (next === null || cancel || token !== generation || useViewer.getState().fit !== state.fit) return;
         if (Math.abs(next - useViewer.getState().zoom) > 0.0005) useViewer.getState().patch({ zoom: next });
-        if (scroll) scrollAfterFit.current = true;
         setFitDoc(state.doc);
+        setFitLayout(state.pageLayout);
       } catch {
-        if (!cancel && token === generation && state.doc) setFitDoc(state.doc);
+        if (!cancel && token === generation && state.doc) {
+          setFitDoc(state.doc);
+          setFitLayout(state.pageLayout);
+        }
       }
     };
     applyFitRef.current = apply;
@@ -164,36 +191,19 @@ export function PdfViewer() {
       if (doc) setFitDoc(doc);
       return;
     }
-    void apply(true);
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => void apply(false));
+    void apply();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => void apply());
     observer?.observe(scroller);
     return () => {
       cancel = true;
       observer?.disconnect();
     };
-  }, [doc, fit, splitOpen]);
+  }, [doc, fit, splitOpen, pageLayout]);
 
   useEffect(() => {
     if (!doc || !layoutFitMode(fit)) return;
-    void applyFitRef.current(false);
-  }, [page, doc, fit]);
-
-  useEffect(() => {
-    if (!scrollAfterFit.current || !layoutFitMode(fit) || !doc || fitDoc !== doc) return;
-    const pageNumber = useViewer.getState().page;
-    const node = document.getElementById(`pdf-page-${pageNumber}`);
-    if (!node) return;
-    const scroller = scrollRef.current;
-    if (!scroller || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
-      if (!scrollAfterFit.current || node.offsetHeight < 40) return;
-      scrollToPdfPage(pageNumber);
-      scrollAfterFit.current = false;
-      observer.disconnect();
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [doc, fit, fitDoc, zoom, page]);
+    void applyFitRef.current();
+  }, [page, doc, fit, pageLayout]);
 
   useEffect(() => {
     if (showVersions || !viewingKey) return;
@@ -202,9 +212,10 @@ export function PdfViewer() {
 
   const chooseFit = (mode: PageFit) => {
     widthFromSplit.current = false;
-    scrollAfterFit.current = true;
+    setScrollRequest((request) => request + 1);
+    pausePageVisibility();
     if (useViewer.getState().fit !== mode) useViewer.getState().patch({ fit: mode });
-    else void applyFitRef.current(true);
+    else void applyFitRef.current();
   };
 
   const toggleSplit = () => {
@@ -220,11 +231,24 @@ export function PdfViewer() {
     useSplit.getState().patch({ open: next });
   };
 
+  const chooseLayout = (next: PdfPageLayout) => {
+    if (next === pageLayout) return;
+    widthFromSplit.current = false;
+    resetPageVisibility();
+    pausePageVisibility();
+    useViewer.getState().patch({ pageLayout: next, fit: 'width' });
+    useSplit.getState().patch({ fit: 'width' });
+  };
+
   const onSplitDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     const host = splitRef.current;
     if (!host) return;
     event.preventDefault();
-    splitDrag.current = { startX: event.clientX, startRatio: useSplit.getState().ratio, width: host.clientWidth };
+    splitDrag.current = {
+      startX: event.clientX,
+      startRatio: useSplit.getState().ratio,
+      width: host.clientWidth,
+    };
     setSplitDragging(true);
     event.currentTarget.setPointerCapture(event.pointerId);
   };
@@ -232,7 +256,9 @@ export function PdfViewer() {
   const onSplitMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const drag = splitDrag.current;
     if (!drag) return;
-    useSplit.getState().patch({ ratio: splitRatioFromDrag(drag.startRatio, event.clientX - drag.startX, drag.width) });
+    useSplit.getState().patch({
+      ratio: splitRatioFromDrag(drag.startRatio, event.clientX - drag.startX, drag.width),
+    });
   };
 
   const onSplitUp = () => {
@@ -261,14 +287,40 @@ export function PdfViewer() {
 
   useEffect(() => {
     if (takePageFromObserver()) return;
-    const state = useViewer.getState();
-    const hit = state.findIndex >= 0 ? state.findHits[state.findIndex] : undefined;
-    if (state.findTick > 0 && hit?.page === page) {
-      const node = document.getElementById(`pdf-page-${page}`)?.querySelector('[data-find="current"]');
-      if (node instanceof HTMLElement && scrollFindHit(node)) return;
-    }
-    scrollToPdfPage(page);
-  }, [page, findTick]);
+    const scroller = scrollRef.current;
+    const node = document.getElementById(`pdf-page-${page}`);
+    if (!doc || !fitted || !scroller || !node) return;
+    let active = true;
+    const releaseVisibility = holdPageVisibility();
+    const align = () => {
+      // Wait for real page dimensions, then keep the requested page in place
+      // while lazy pages earlier in the document finish sizing.
+      if (!active || !node.style.height) return;
+      const state = useViewer.getState();
+      const hit = state.findIndex >= 0 ? state.findHits[state.findIndex] : undefined;
+      if (state.findTick > 0 && hit?.page === page) {
+        const mark = node.querySelector('[data-find="current"]');
+        if (mark instanceof HTMLElement && scrollFindHit(mark)) return;
+      }
+      scrollToPdfPage(page);
+    };
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(align);
+    observer?.observe(node);
+    const pages = scroller.querySelector('.pdf-pages');
+    if (pages) observer?.observe(pages);
+    const release = () => {
+      active = false;
+      releaseVisibility();
+      observer?.disconnect();
+    };
+    const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+    for (const event of events) scroller.addEventListener(event, release, { passive: true });
+    align();
+    return () => {
+      release();
+      for (const event of events) scroller.removeEventListener(event, release);
+    };
+  }, [doc, page, findTick, pageLayout, fitted, scrollRequest]);
 
   useEffect(() => {
     if (!doc || !query) {
@@ -321,7 +373,11 @@ export function PdfViewer() {
               <ToolButton label="높이맞춤" on={fit === 'height'} onClick={() => chooseFit('height')}>
                 <IconFitPage />
               </ToolButton>
-              <ToolButton label="썸네일" on={thumbOpen} onClick={() => useViewer.getState().patch({ thumbOpen: !thumbOpen })}>
+              <ToolButton
+                label="썸네일"
+                on={thumbOpen}
+                onClick={() => useViewer.getState().patch({ thumbOpen: !thumbOpen })}
+              >
                 <IconThumbs />
               </ToolButton>
             </div>
@@ -412,13 +468,23 @@ export function PdfViewer() {
             <span>PDF 2개 보기</span>
             <span className="split-switch" aria-hidden="true" />
           </button>
+          <div className="page-layout-toggle" role="group" aria-label="PDF 페이지 보기">
+            <button type="button" aria-pressed={pageLayout === 'single'} onClick={() => chooseLayout('single')}>
+              한 장 보기
+            </button>
+            <button type="button" aria-pressed={pageLayout === 'spread'} onClick={() => chooseLayout('spread')}>
+              두 장 보기
+            </button>
+          </div>
           {file && (
             <button
               className="btn btn-line btn-sm"
               type="button"
               title="메모, 필기 등이 함께 다운로드 됩니다"
               onClick={() => {
-                void downloadOpenFile(file.id, file.name).catch((error: unknown) => useApp.getState().toast(messageOf(error)));
+                void downloadOpenFile(file.id, file.name).catch((error: unknown) =>
+                  useApp.getState().toast(messageOf(error)),
+                );
               }}
             >
               이 자료 내려받기
@@ -430,7 +496,11 @@ export function PdfViewer() {
       </div>
       {splitOpen ? (
         <div className={`split-view${splitDragging ? ' dragging' : ''}`} ref={splitRef}>
-          <div className={`split-pane${leftDrop.over ? ' over' : ''}`} style={{ flex: `${splitRatio} 1 0` }} {...leftDrop.bind}>
+          <div
+            className={`split-pane${leftDrop.over ? ' over' : ''}`}
+            style={{ flex: `${splitRatio} 1 0` }}
+            {...leftDrop.bind}
+          >
             <ThumbnailRail />
             <div className="pane-column">
               {file && (
@@ -454,11 +524,14 @@ export function PdfViewer() {
                   </div>
                 )}
                 {!doc && !loading && <EmptyState stage>이 영역으로 PDF를 끌어 오세요</EmptyState>}
-                {doc &&
-                  fitted &&
-                  Array.from({ length: pageCount }, (_, index) => (
-                    <PdfPage key={`${doc.fingerprints?.[0] || 'pdf'}-${index + 1}`} doc={doc} pageNumber={index + 1} scale={zoom} />
-                  ))}
+                {doc && fitted && (
+                  <PdfPageRows
+                    key={doc.fingerprints?.[0] || 'pdf'}
+                    pageCount={pageCount}
+                    layout={pageLayout}
+                    renderPage={(number) => <PdfPage doc={doc} pageNumber={number} scale={zoom} />}
+                  />
+                )}
               </div>
             </div>
           </div>
@@ -489,11 +562,14 @@ export function PdfViewer() {
               </div>
             )}
             {!doc && !loading && <EmptyState stage>왼쪽에서 자료를 선택하세요</EmptyState>}
-            {doc &&
-              fitted &&
-              Array.from({ length: pageCount }, (_, index) => (
-                <PdfPage key={`${doc.fingerprints?.[0] || 'pdf'}-${index + 1}`} doc={doc} pageNumber={index + 1} scale={zoom} />
-              ))}
+            {doc && fitted && (
+              <PdfPageRows
+                key={doc.fingerprints?.[0] || 'pdf'}
+                pageCount={pageCount}
+                layout={pageLayout}
+                renderPage={(number) => <PdfPage doc={doc} pageNumber={number} scale={zoom} />}
+              />
+            )}
           </div>
         </div>
       )}
