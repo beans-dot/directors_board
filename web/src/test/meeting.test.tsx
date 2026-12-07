@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createMaterialFolder,
@@ -178,8 +178,14 @@ describe('meeting calendar', () => {
     const target = screen.getByText('안건.pdf').closest('li');
     expect(source).toBeTruthy();
     expect(target).toBeTruthy();
-    fireEvent.dragStart(source!);
-    fireEvent.drop(target!);
+    target!.getBoundingClientRect = () => new DOMRect(0, 100, 300, 40);
+    const dataTransfer = { setData: vi.fn(), types: ['text/plain'], files: [], effectAllowed: 'all', dropEffect: 'none' };
+    fireEvent.dragStart(source!, { dataTransfer });
+    for (const kind of ['dragOver', 'drop'] as const) {
+      const event = createEvent[kind](target!, { dataTransfer });
+      Object.defineProperty(event, 'clientY', { value: 135 });
+      fireEvent(target!, event);
+    }
     await waitFor(() => expect(reorderMaterialFiles).toHaveBeenCalledWith(['f2', 'f1']));
   });
 
