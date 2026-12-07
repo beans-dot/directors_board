@@ -21,7 +21,7 @@ describe('material source API', () => {
     const fetcher = vi.fn().mockResolvedValue(json(200, { ok: true, data: {} }));
     vi.stubGlobal('fetch', fetcher);
     const source = new File(['raw-source'], `회의안건.${extension}`, { type: mime });
-    await uploadMaterialFile(source, 'meeting/1', '별첨');
+    await uploadMaterialFile(source, 'meeting/1', '별첨', '행정');
 
     const [url, request] = fetcher.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('/materials-api/admin/meetings/meeting%2F1/files');
@@ -31,6 +31,7 @@ describe('material source API', () => {
     const headers = new Headers(request.headers);
     expect(headers.get('X-Depthm-Request')).toBe('1');
     expect(headers.get('X-File-Name')).toBe(encodeURIComponent(source.name));
+    expect(headers.get('X-Department')).toBe(encodeURIComponent('행정'));
     expect(headers.get('Content-Type')).toBe(mime || 'application/octet-stream');
   });
 

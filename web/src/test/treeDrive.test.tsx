@@ -54,6 +54,18 @@ describe('date folder drive shortcut', () => {
     expect(openMaterial).toHaveBeenCalledWith(node);
   });
 
+  it('expands a department to open a numbered attachment with its original filename', () => {
+    const file: DriveNode = { id: 'budget', name: '예산.xlsx', attachmentNumber: 1, kind: 'file', isPdf: false, mimeType: 'application/octet-stream', path: '26.11.02./별첨/기획/예산.xlsx' };
+    const department = { ...child, id: 'planning', name: '기획', path: '26.11.02./별첨/기획', children: [file] };
+    useTree.setState({ expanded: {} });
+    render(<TreeNode node={{ ...child, children: [department] }} depth={1} />);
+    fireEvent.click(screen.getByRole('button', { name: '별첨' }));
+    expect(screen.queryByRole('button', { name: '1. 예산.xlsx' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '기획' }));
+    fireEvent.click(screen.getByRole('button', { name: '1. 예산.xlsx' }));
+    expect(openMaterial).toHaveBeenCalledWith(file);
+  });
+
   it('hides unsupported HWP files even when passed directly to a tree row', () => {
     render(<TreeNode node={{ id: 'hwp', name: '한글.hwpx', kind: 'file', isPdf: false, mimeType: 'application/octet-stream', path: '26.11.02./별첨/한글.hwpx' }} depth={2} />);
     expect(screen.queryByRole('button')).toBeNull();

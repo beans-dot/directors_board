@@ -222,6 +222,7 @@ export async function uploadMaterialFile(
   file: File,
   meetingId: string,
   category: string,
+  department?: string,
 ): Promise<void> {
   let response: Response;
   try {
@@ -231,6 +232,7 @@ export async function uploadMaterialFile(
       headers: requestHeaders({
         'Content-Type': file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : 'application/octet-stream'),
         'X-Category': encodeURIComponent(category),
+        ...(category === '별첨' && department ? { 'X-Department': encodeURIComponent(department) } : {}),
         'X-File-Name': encodeURIComponent(file.name),
       }),
       body: file,
@@ -286,12 +288,22 @@ export async function deleteMaterialFile(fileId: string): Promise<void> {
   await readJson(response);
 }
 
-export async function reorderMaterialFiles(fileIds: string[]): Promise<void> {
+export async function reorderMaterialFiles(fileIds: string[], department?: string): Promise<void> {
   const response = await fetch(`${BASE}/admin/files/order`, {
     method: 'POST',
     credentials: 'include',
     headers: requestHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ fileIds }),
+    body: JSON.stringify({ fileIds, department }),
+  });
+  await readJson(response);
+}
+
+export async function moveMaterialToDepartment(fileId: string, department: string): Promise<void> {
+  const response = await fetch(`${BASE}/admin/files/${encodeURIComponent(fileId)}/department`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: requestHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ department }),
   });
   await readJson(response);
 }

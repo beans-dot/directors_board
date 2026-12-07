@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { departmentFromName } from './fileOrder.mjs';
 
 // Password/lock columns and table remain inert for compatibility with existing DBs
 // and deployment rollback. Login only uses the selected account and session.
@@ -44,6 +45,7 @@ CREATE TABLE IF NOT EXISTS files (
   id TEXT PRIMARY KEY,
   meeting_id TEXT NOT NULL,
   category TEXT NOT NULL,
+  department TEXT NOT NULL DEFAULT '',
   name TEXT NOT NULL,
   sort_order INTEGER NOT NULL,
   rel_path TEXT NOT NULL UNIQUE,
@@ -113,6 +115,33 @@ function ensureOriginalFiles(db) {
   }
 }
 
+function ensureAttachmentDepartments(store) {
+  store.tx(() => {
+    const db = store.db;
+    if (!db.prepare('PRAGMA table_info(files)').all().some((column) => column.name === 'department')) {
+      db.exec("ALTER TABLE files ADD COLUMN department TEXT NOT NULL DEFAULT ''");
+    }
+    db.exec(`CREATE INDEX IF NOT EXISTS files_content_path ON files(content_path);
+      CREATE INDEX IF NOT EXISTS active_attachment_names ON files(department, name)
+        WHERE category = '별첨' AND deleted = 0;`);
+    // Keep the previous meeting and file order within each new department.
+    // Leave physical paths and IDs intact so older downloads and memos still work.
+    const rows = db.prepare(`SELECT f.id, f.name, f.meeting_id, m.date_key FROM files f JOIN meetings m ON m.id = f.meeting_id
+      WHERE f.category = '별첨' AND f.department = ''
+      ORDER BY m.date_key, m.hidden, m.time, m.created_at, m.rowid, f.sort_order, f.name, f.rowid`).all();
+    const update = db.prepare('UPDATE files SET department = ?, sort_order = ? WHERE id = ?');
+    const positions = new Map();
+    for (const row of rows) {
+      const department = departmentFromName(row.name);
+      const key = row.date_key + '/' + department;
+      const position = positions.get(key) ?? store.nextSort(row.meeting_id, '별첨', department);
+      update.run(department, position, row.id);
+      positions.set(key, position + 1);
+    }
+    if (rows.length) store.putSetting('treeRefreshAt', new Date().toISOString());
+  });
+}
+
 export function openStore(dbPath) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
@@ -122,12 +151,14 @@ export function openStore(dbPath) {
   db.exec(SCHEMA);
   ensureOfficerSort(db);
   ensureOriginalFiles(db);
+  const store = new Store(db);
+  ensureAttachmentDepartments(store);
   try {
     fs.chmodSync(dbPath, 0o600);
   } catch {
     /* Windows does not use POSIX modes. */
   }
-  return new Store(db);
+  return store;
 }
 
 export class Store {
@@ -306,7 +337,32 @@ export class Store {
     return this.db.prepare('SELECT * FROM files WHERE rel_path = ?').get(rel) || null;
   }
 
-  nextSort(meetingId, category) {
+  hasLegacySource(rel) {
+    return Boolean(this.db.prepare(`SELECT 1 FROM files WHERE content_path = ?
+      OR (content_path = '' AND rel_path = ?) LIMIT 1`).get(rel, rel));
+  }
+
+  attachmentWithName(dateKey, department, name, exceptId) {
+    return this.db.prepare(`SELECT f.id FROM files f JOIN meetings m ON m.id = f.meeting_id
+      WHERE m.date_key = ? AND m.hidden = 0 AND f.category = '별첨' AND f.department = ?
+      AND f.name = ? AND f.deleted = 0 AND f.id <> ? LIMIT 1`).get(dateKey, department, name, exceptId);
+  }
+
+  attachmentNumbers() {
+    const rows = this.db.prepare(`SELECT f.id, ROW_NUMBER() OVER (
+      PARTITION BY m.date_key, f.department ORDER BY f.sort_order, f.rowid
+    ) AS number FROM files f JOIN meetings m ON m.id = f.meeting_id
+      WHERE f.category = '별첨' AND f.deleted = 0 AND m.hidden = 0`).all();
+    return new Map(rows.map((row) => [row.id, row.number]));
+  }
+
+  nextSort(meetingId, category, department = '') {
+    if (category === '별첨') {
+      const row = this.db.prepare(`SELECT COALESCE(MAX(f.sort_order), 0) AS n FROM files f
+        JOIN meetings m ON m.id = f.meeting_id WHERE m.date_key = (SELECT date_key FROM meetings WHERE id = ?)
+        AND m.hidden = 0 AND f.category = '별첨' AND f.department = ? AND f.deleted = 0`).get(meetingId, department);
+      return row.n + 1;
+    }
     const row = this.db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS n FROM files WHERE meeting_id = ? AND category = ? AND deleted = 0').get(meetingId, category);
     return Number(row?.n || 0) + 1;
   }
@@ -314,10 +370,11 @@ export class Store {
   insertFile(row) {
     this.db
       .prepare(
-        `INSERT INTO files (id, meeting_id, category, name, sort_order, rel_path, size, sha256, deleted, created_at, updated_at, content_path, original_path, original_name, original_sha256)
-         VALUES (@id, @meeting_id, @category, @name, @sort_order, @rel_path, @size, @sha256, 0, @created_at, @updated_at, @content_path, @original_path, @original_name, @original_sha256)`,
+        `INSERT INTO files (id, meeting_id, category, department, name, sort_order, rel_path, size, sha256, deleted, created_at, updated_at, content_path, original_path, original_name, original_sha256)
+         VALUES (@id, @meeting_id, @category, @department, @name, @sort_order, @rel_path, @size, @sha256, 0, @created_at, @updated_at, @content_path, @original_path, @original_name, @original_sha256)`,
       )
-      .run({ content_path: '', original_path: '', original_name: '', original_sha256: '', ...row });
+      .run({ content_path: '', original_path: '', original_name: '', original_sha256: '',
+        department: row.category === '별첨' ? departmentFromName(row.name) : '', ...row });
   }
 
   updateFileBytes(id, fields) {
@@ -326,8 +383,16 @@ export class Store {
       .run(fields.name, fields.relPath, fields.size, fields.sha256, fields.updatedAt, fields.contentPath || '', fields.originalPath || '', fields.originalName || '', fields.originalSha256 || '', id);
   }
 
+  moveAttachment(id, department, relPath, position) {
+    // Legacy files still read bytes from their original date-folder alias.
+    this.db.prepare(`UPDATE files SET department = ?, sort_order = ?,
+      content_path = COALESCE(NULLIF(content_path, ''), rel_path), rel_path = ? WHERE id = ?`)
+      .run(department, position, relPath, id);
+  }
+
   retireDeletedPath(rel) {
-    this.db.prepare("UPDATE files SET rel_path = '.trash/' || id || '.pdf' WHERE rel_path = ? AND deleted = 1").run(rel);
+    this.db.prepare(`UPDATE files SET content_path = COALESCE(NULLIF(content_path, ''), rel_path),
+      rel_path = '.trash/' || id || '.pdf' WHERE rel_path = ? AND deleted = 1`).run(rel);
   }
 
   markFileDeleted(id, updatedAt) {

@@ -68,6 +68,7 @@ export function TreeNode({ node, depth }: { node: DriveNode; depth: number }) {
   }
 
   const label = node.name.replace(/\.pdf$/i, '');
+  const numberedLabel = node.attachmentNumber == null ? label : `${node.attachmentNumber}. ${label}`;
   const hasMeta = (node.isPdf && memos > 0) || (isNew && !seen) || (isAdmin && replaced);
 
   return (
@@ -77,7 +78,7 @@ export function TreeNode({ node, depth }: { node: DriveNode; depth: number }) {
         type="button"
         style={rowStyle}
         draggable={node.isPdf}
-        title={label}
+        title={numberedLabel}
         onClick={() => {
           void openMaterial(node);
         }}
@@ -91,7 +92,7 @@ export function TreeNode({ node, depth }: { node: DriveNode; depth: number }) {
         onDragEnd={() => endPdfDrag()}
       >
         <FileMark />
-        <span className="tree-label">{label}</span>
+        <span className="tree-label">{numberedLabel}</span>
         {hasMeta && <span className="tree-meta">
           {node.isPdf && memos > 0 && <span>✎{memos}</span>}
           {isNew && !seen && <Badge>새 자료</Badge>}

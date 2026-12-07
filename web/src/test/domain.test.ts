@@ -635,45 +635,24 @@ describe('meeting tree order', () => {
       '2_기타.pdf',
       '보직회의자료.pdf',
     ]);
-    expect(sorted.children?.[1].children?.map((child) => child.name)).toEqual(['가.pdf', '나.pdf']);
+    expect(sorted.children?.[1].children?.map((child) => child.name)).toEqual(['나.pdf', '가.pdf']);
   });
 
-  it('lists 별첨 files by office, starting from the [부서명 prefix', () => {
-    const names = [
-      '[행정지원처] 총무.pdf',
-      '[산학협력단]별첨자료.pdf',
-      '[학생취업처 별첨2] 배치.pdf',
-      '[학생취업처 별첨1] 현황.pdf',
-      '[입학홍보처]참고.pdf',
-      '[교무처 별첨2]_지침.pdf',
-      '[교무처 별첨1]_대비표.pdf',
-      '[기획처 별첨2] 보고.pdf',
-      '[기획처 별첨1] 계획.pdf',
-      '[기타] 참고.pdf',
-      '가.pdf',
-    ];
-    const [sorted] = sortDriveTree([
-      date([
-        folder(
-          'att',
-          '별첨',
-          names.map((name, index) => file(`f${index}`, name, `26.10.30./별첨/${name}`)),
-        ),
+  it('keeps populated department folders and orders their files by the visible number', () => {
+    const [sorted] = sortDriveTree([date([folder('att', '별첨', [
+      folder('planning', '기획', [
+        { ...file('second', '가.pdf', '26.10.30./별첨/기획/가.pdf'), attachmentNumber: 2, sortOrder: 1 },
+        { ...file('first', '나.pdf', '26.10.30./별첨/기획/나.pdf'), attachmentNumber: 1, sortOrder: 2 },
       ]),
-    ]);
-    expect(sorted.children?.[0].children?.map((child) => child.name)).toEqual([
-      '[기획처 별첨1] 계획.pdf',
-      '[기획처 별첨2] 보고.pdf',
-      '[교무처 별첨1]_대비표.pdf',
-      '[교무처 별첨2]_지침.pdf',
-      '[입학홍보처]참고.pdf',
-      '[학생취업처 별첨1] 현황.pdf',
-      '[학생취업처 별첨2] 배치.pdf',
-      '[산학협력단]별첨자료.pdf',
-      '[행정지원처] 총무.pdf',
-      '[기타] 참고.pdf',
-      '가.pdf',
-    ]);
+      folder('student', '학생', []),
+      folder('academic', '교무', [
+        { ...file('academic-only', '가.pdf', '26.10.30./별첨/교무/가.pdf'), attachmentNumber: 1 },
+      ]),
+    ])])]);
+    const departments = sorted.children?.[0].children;
+    expect(departments?.map((child) => child.name)).toEqual(['기획', '교무']);
+    expect(departments?.[0].children?.map((child) => child.id)).toEqual(['first', 'second']);
+    expect(departments?.[1].children?.[0].attachmentNumber).toBe(1);
   });
 
   it('keeps the server order ahead of office and file names', () => {
@@ -727,7 +706,7 @@ describe('meeting tree order', () => {
     ]);
     expect(sorted.children?.map((child) => child.name)).toEqual(['본문', '별첨', '메모.xlsx']);
     expect(sorted.children?.[0].children?.map((child) => child.name)).toEqual(['보직회의자료.pdf']);
-    expect(sorted.children?.[1].children?.map((child) => child.name)).toEqual(['가.pdf', '예산.xlsx']);
+    expect(sorted.children?.[1].children?.map((child) => child.name)).toEqual(['예산.xlsx', '가.pdf']);
   });
 });
 

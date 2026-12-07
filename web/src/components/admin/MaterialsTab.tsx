@@ -4,12 +4,14 @@ import {
   deleteMaterialFile,
   deleteMaterialFolder,
   loadAdminHome,
+  moveMaterialToDepartment,
   reorderMaterialFiles,
   replaceMaterialFile,
   setMaterialChangeNotice,
   uploadMaterialFile,
 } from '../../api/materials';
 import type { AdminSettings, MeetingFileRecord, MeetingRecord } from '../../api/types';
+import { ATTACHMENT_DEPARTMENTS, attachmentDepartment } from '../../domain/attachmentDepartments';
 import { dateKeyToFolderDate, formatMeetingLabel, parseDateInput } from '../../domain/folderDate';
 import { materialOrderAtInsertion } from '../../domain/materialOrder';
 import { messageOf, refreshTree } from '../../services/runtime';
@@ -42,11 +44,13 @@ function formatBytes(size: number) {
   return `${(size / (1024 * 1024)).toFixed(1)}MB`;
 }
 
-function filesInBucket(meeting: MeetingRecord, bucket: string) {
+function filesInBucket(meeting: MeetingRecord, bucket: string, department: string) {
   return meeting.files
-    .filter((file) => file.category === bucket)
-    .slice()
-    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'ko'));
+    .filter((file) => file.category === bucket && (bucket !== '별첨' || attachmentDepartment(file) === department))
+    .sort((a, b) =>
+      (a.attachmentNumber ?? a.sortOrder) - (b.attachmentNumber ?? b.sortOrder) ||
+      a.name.localeCompare(b.name, 'ko'),
+    );
 }
 
 function folderChoices(settings: AdminSettings) {
@@ -69,6 +73,7 @@ function folderChoices(settings: AdminSettings) {
 export function MaterialsTab() {
   const settings = useAdmin((state) => state.settings);
   const [picked, setPicked] = useState('');
+  const [pickedDepartment, setPickedDepartment] = useState('');
   const [uploadBucket, setUploadBucket] = useState<string | null>(null);
   const [dragBucket, setDragBucket] = useState('');
   const [draggingId, setDraggingId] = useState('');
@@ -99,6 +104,15 @@ export function MaterialsTab() {
     dayMeetings[0]?.id ||
     selected?.folderId ||
     '';
+  const attachmentMeeting = dayMeetings.find((meeting) => meeting.id === targetId);
+  const attachmentFiles = attachmentMeeting?.files.filter((file) => file.category === '별첨') ?? [];
+  const departmentCounts = new Map<string, number>();
+  for (const file of attachmentFiles) {
+    const department = attachmentDepartment(file);
+    departmentCounts.set(department, (departmentCounts.get(department) ?? 0) + 1);
+  }
+  const department =
+    pickedDepartment || ATTACHMENT_DEPARTMENTS.find((name) => departmentCounts.has(name)) || ATTACHMENT_DEPARTMENTS[0];
   const locked = uploadBucket !== null || fileBusy || creating || deleting;
   const confirming = confirmDate !== '' && confirmDate === selected?.dateKey;
   const scheduledHere = settings.meetingDate === selected?.dateKey;
@@ -126,7 +140,7 @@ export function MaterialsTab() {
       showOrderTarget(null);
       return;
     }
-    const ids = filesInBucket(meeting, bucket).map((file) => file.id);
+    const ids = filesInBucket(meeting, bucket, department).map((file) => file.id);
     const next = materialOrderAtInsertion(ids, from.id, index);
     showOrderTarget(
       next.some((id, position) => id !== ids[position]) ? { meetingId: meeting.id, bucket, index } : null,
@@ -155,6 +169,7 @@ export function MaterialsTab() {
     }
     const folderName = dateKeyToFolderDate(dateKey);
     if (folders.some((folder) => folder.dateKey === dateKey)) {
+      setPickedDepartment('');
       setPicked(dateKey);
       useApp.getState().toast(`${folderName} 폴더는 이미 있습니다.`);
       return;
@@ -163,6 +178,7 @@ export function MaterialsTab() {
     void createMaterialFolder(dateKey, '10:00', '보직회의', { folderOnly: true })
       .then(async (created) => {
         await reloadAdmin();
+        setPickedDepartment('');
         setPicked(created.dateKey || dateKey);
         setDateText('');
         useApp
@@ -195,6 +211,7 @@ export function MaterialsTab() {
       .then(async (result) => {
         await reloadAdmin();
         setPicked('');
+        setPickedDepartment('');
         setTargetMeetingId('');
         setConfirmDate('');
         const config = useApp.getState().config;
@@ -239,7 +256,8 @@ export function MaterialsTab() {
         setProcessingStatus(`${file.name} — 파일 올리는 중 (${completed + 1}/${files.length})`);
         try {
           validateMaterial(file);
-          await uploadMaterialFile(file, targetId, bucket);
+          if (bucket === '별첨') await uploadMaterialFile(file, targetId, bucket, department);
+          else await uploadMaterialFile(file, targetId, bucket);
           completed += 1;
         } catch (error) {
           const saved = completed ? `${completed}개 자료는 올렸습니다. ` : '';
@@ -256,7 +274,8 @@ export function MaterialsTab() {
         }
       }
       if (failure) throw failure;
-      useApp.getState().toast(`${completed}개 자료를 ${bucket}에 올렸습니다.`);
+      const destination = bucket === '별첨' ? `별첨 ${department} 폴더` : bucket;
+      useApp.getState().toast(`${completed}개 자료를 ${destination}에 올렸습니다.`);
     })()
       .catch((error: unknown) => {
         useApp.getState().toast(error instanceof Error ? error.message : '올리지 못했습니다.');
@@ -269,13 +288,28 @@ export function MaterialsTab() {
 
   const reorderFiles = (meeting: MeetingRecord, bucket: string, fromId: string, insertionIndex: number) => {
     if (locked || !fromId) return;
-    const ids = filesInBucket(meeting, bucket).map((item) => item.id);
+    const ids = filesInBucket(meeting, bucket, department).map((item) => item.id);
     const next = materialOrderAtInsertion(ids, fromId, insertionIndex);
     if (next.every((id, index) => id === ids[index])) return;
     setFileBusy(true);
-    void reorderMaterialFiles(next)
+    const saveOrder = bucket === '별첨' ? reorderMaterialFiles(next, department) : reorderMaterialFiles(next);
+    void saveOrder
       .then(() => reloadAdmin())
       .then(() => refreshTree('refresh'))
+      .catch((error: unknown) => useApp.getState().toast(messageOf(error)))
+      .finally(() => setFileBusy(false));
+  };
+
+  const moveAttachment = (file: MeetingFileRecord, destination: string) => {
+    if (locked || !destination || destination === department) return;
+    setFileBusy(true);
+    void moveMaterialToDepartment(file.id, destination)
+      .then(() => reloadAdmin())
+      .then(() => {
+        setPickedDepartment(destination);
+        return refreshTree('refresh');
+      })
+      .then(() => useApp.getState().toast(`${file.name} 자료를 ${destination} 폴더로 옮겼습니다.`))
       .catch((error: unknown) => useApp.getState().toast(messageOf(error)))
       .finally(() => setFileBusy(false));
   };
@@ -366,6 +400,7 @@ export function MaterialsTab() {
                 disabled={locked}
                 onChange={(event) => {
                   setPicked(event.target.value);
+                  setPickedDepartment('');
                   clearDrag();
                   setTargetMeetingId('');
                   setConfirmDate('');
@@ -406,6 +441,7 @@ export function MaterialsTab() {
                 onChange={(event) => {
                   clearDrag();
                   setTargetMeetingId(event.target.value);
+                  setPickedDepartment('');
                 }}
                 disabled={locked}
               >
@@ -420,9 +456,10 @@ export function MaterialsTab() {
           <div className="material-buckets">
             {BUCKETS.map((bucket) => {
               const groups = dayMeetings
-                .map((meeting) => ({ meeting, files: filesInBucket(meeting, bucket) }))
+                .filter((meeting) => bucket !== '별첨' || meeting.id === targetId)
+                .map((meeting) => ({ meeting, files: filesInBucket(meeting, bucket, department) }))
                 .filter((group) => group.files.length > 0);
-              const count = groups.reduce((sum, group) => sum + group.files.length, 0);
+              const count = bucket === '별첨' ? attachmentFiles.length : groups.reduce((sum, group) => sum + group.files.length, 0);
               return (
                 <section
                   className={`material-bucket${dragBucket === bucket ? ' drop-on' : ''}`}
@@ -442,7 +479,7 @@ export function MaterialsTab() {
                       const meeting = dayMeetings.find((item) => item.id === from.meetingId);
                       if (!locked && from.bucket === bucket && meeting) {
                         event.dataTransfer.dropEffect = 'move';
-                        previewOrder(meeting, bucket, filesInBucket(meeting, bucket).length);
+                        previewOrder(meeting, bucket, filesInBucket(meeting, bucket, department).length);
                       } else {
                         event.dataTransfer.dropEffect = 'none';
                         showOrderTarget(null);
@@ -491,10 +528,23 @@ export function MaterialsTab() {
                     <span>{count}개</span>
                   </header>
                   {bucket === '별첨' && (
-                    <p className="help">
-                      처음 올릴 때 기획 → 교무 → 입학 → 학생 → 산학 → 행정 순서, 같은 부서는 파일명·번호 오름차순으로
-                      정렬합니다. 끌어서 순서를 바꾼 뒤에는 그 순서를 유지하고 추가 파일은 맨 뒤에 놓습니다.
-                    </p>
+                    <label className="field material-department">
+                      별첨 폴더
+                      <select
+                        value={department}
+                        disabled={locked}
+                        onChange={(event) => {
+                          clearDrag();
+                          setPickedDepartment(event.target.value);
+                        }}
+                      >
+                        {ATTACHMENT_DEPARTMENTS.map((name) => (
+                          <option key={name} value={name}>
+                            {name} ({departmentCounts.get(name) ?? 0}개)
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   )}
                   <label className={dragBucket === bucket ? 'material-drop on' : 'material-drop'}>
                     <input
@@ -578,10 +628,27 @@ export function MaterialsTab() {
                                   }}
                                 >
                                   <span className="material-file-name">
+                                    {bucket === '별첨' && (
+                                      <span className="material-file-number">{file.attachmentNumber ?? index + 1}.</span>
+                                    )}
                                     <span className="material-file-title">{file.name}</span>
                                     <small>{formatBytes(file.size)}</small>
                                   </span>
                                   <span className="material-file-actions">
+                                    {bucket === '별첨' && (
+                                      <select
+                                        className="btn btn-line btn-sm"
+                                        aria-label={`${file.name} 폴더 이동`}
+                                        value=""
+                                        disabled={locked}
+                                        onChange={(event) => moveAttachment(file, event.target.value)}
+                                      >
+                                        <option value="" disabled>폴더 이동</option>
+                                        {ATTACHMENT_DEPARTMENTS.filter((name) => name !== department).map((name) => (
+                                          <option key={name} value={name}>{name}</option>
+                                        ))}
+                                      </select>
+                                    )}
                                     <button
                                       className={`btn btn-sm material-notice${noticed ? ' on' : ''}`}
                                       type="button"

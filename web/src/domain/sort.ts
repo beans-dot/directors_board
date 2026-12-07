@@ -3,8 +3,6 @@ import { isSupportedMaterial } from './materialFormats';
 
 const collator = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
 
-const ATTACHMENT_OFFICES = ['기획', '교무', '입학', '학생', '산학', '행정'];
-
 export function naturalCompare(a: string, b: string): number {
   const aNum = /^\d/.test(a);
   const bNum = /^\d/.test(b);
@@ -16,26 +14,12 @@ export function sortByName<T>(items: T[], nameOf: (item: T) => string): T[] {
   return items.slice().sort((a, b) => naturalCompare(nameOf(a), nameOf(b)));
 }
 
-function attachmentOfficeRank(name: string): number {
-  const office = /[[［]\s*(기획|교무|입학|학생|산학|행정)/.exec(name)?.[1];
-  const index = ATTACHMENT_OFFICES.indexOf(office || '');
-  return index === -1 ? ATTACHMENT_OFFICES.length : index;
-}
-
-function compareAttachmentNames(a: string, b: string): number {
-  const rank = attachmentOfficeRank(a) - attachmentOfficeRank(b);
-  if (rank !== 0) return rank;
-  return naturalCompare(a, b);
-}
-
-function sortFiles(nodes: DriveNode[], attachment: boolean): DriveNode[] {
+function sortFiles(nodes: DriveNode[], inAttachments: boolean): DriveNode[] {
   return nodes.slice().sort((a, b) => {
-    // The server's saved order includes admin drag-and-drop changes.
-    if (a.sortOrder != null || b.sortOrder != null) {
-      const order = (a.sortOrder ?? Number.MAX_SAFE_INTEGER) - (b.sortOrder ?? Number.MAX_SAFE_INTEGER);
-      if (order !== 0) return order;
-    }
-    return attachment ? compareAttachmentNames(a.name, b.name) : naturalCompare(a.name, b.name);
+    const orderA = a.attachmentNumber ?? a.sortOrder ?? Number.MAX_SAFE_INTEGER;
+    const orderB = b.attachmentNumber ?? b.sortOrder ?? Number.MAX_SAFE_INTEGER;
+    if (orderA !== orderB) return orderA - orderB;
+    return inAttachments ? 0 : naturalCompare(a.name, b.name);
   });
 }
 
@@ -92,12 +76,13 @@ function supportedMaterialsOnly(node: DriveNode): DriveNode | null {
   return { ...node, children };
 }
 
-function sortNode(node: DriveNode): DriveNode {
+function sortNode(node: DriveNode, inAttachments = false): DriveNode {
   const visible = supportedMaterialsOnly(node) ?? node;
   if (!visible.children) return visible;
-  const children = visible.children.map(sortNode).filter(keepMaterialFolder);
+  const attachmentOrder = inAttachments || visible.name.trim() === '별첨';
+  const children = visible.children.map((child) => sortNode(child, attachmentOrder)).filter(keepMaterialFolder);
   if (isDateFolder(visible)) return { ...visible, children: arrangeMeetingChildren(children) };
-  return { ...visible, children: sortFiles(children, visible.name.trim() === '별첨') };
+  return { ...visible, children: sortFiles(children, attachmentOrder) };
 }
 
 export function sortDriveTree(folders: DateFolder[]): DateFolder[] {

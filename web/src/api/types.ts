@@ -21,6 +21,7 @@ export interface DriveNode {
   md5Checksum?: string;
   size?: number;
   sortOrder?: number;
+  attachmentNumber?: number;
   originalName?: string;
   originalExtension?: string;
   path: string;
@@ -224,6 +225,8 @@ export interface MeetingFileRecord {
   id: string;
   name: string;
   category: string;
+  department?: string;
+  attachmentNumber?: number;
   sortOrder: number;
   size: number;
 }

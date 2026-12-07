@@ -115,10 +115,11 @@ async function start(root = fs.mkdtempSync(path.join(os.tmpdir(), 'depthm-spread
     return { status: response.status, ...await response.json() };
   };
   const raw = (route, auth = cookie) => fetch(`${base}${route}`, { headers: auth ? { Cookie: auth } : {} });
-  const upload = async (meetingId, name, bytes, replaceId) => {
+  const upload = async (meetingId, name, bytes, replaceId, department) => {
     const route = replaceId ? `files/${replaceId}/replace` : `meetings/${meetingId}/files`;
     const response = await fetch(`${base}/admin/${route}`, { method: 'POST',
-      headers: { 'X-Depthm-Request': '1', Cookie: cookie, 'X-Category': encodeURIComponent('별첨'), 'X-File-Name': encodeURIComponent(name) }, body: bytes });
+      headers: { 'X-Depthm-Request': '1', Cookie: cookie, 'X-Category': encodeURIComponent('별첨'), 'X-File-Name': encodeURIComponent(name),
+        ...(department ? { 'X-Department': encodeURIComponent(department) } : {}) }, body: bytes });
     return { status: response.status, ...await response.json() };
   };
   const meeting = async (dateKey = '2026-12-03') => {
@@ -133,7 +134,8 @@ async function start(root = fs.mkdtempSync(path.join(os.tmpdir(), 'depthm-spread
 async function filesInTree(app, meetingId) {
   const result = await app.request('GET', '/tree');
   assert.equal(result.status, 200);
-  return result.data.folders.find((folder) => folder.id === meetingId).children.find((folder) => folder.name === '별첨').children;
+  const meeting = result.data.folders.find((folder) => folder.id === meetingId);
+  return meeting.children.find((folder) => folder.name === '별첨')?.children.flatMap((department) => department.children) || [];
 }
 
 function diskSnapshot(root) {
@@ -255,6 +257,54 @@ it('imports valid legacy Excel files as downloadable originals and skips unrelat
   } finally { await app.close(); }
 });
 
+it('restores distinct originals when flat and nested attachment backups contain the same name in the same department', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'depthm-legacy-duplicates-'));
+  const directory = path.join(root, '26.12.04.', '별첨');
+  const departmentDirectory = path.join(directory, '교무');
+  const name = '[교무] A.pdf';
+  const originals = [await pdfFixture(1), await pdfFixture(2)];
+  fs.mkdirSync(departmentDirectory, { recursive: true });
+  fs.writeFileSync(path.join(directory, name), originals[0]);
+  fs.writeFileSync(path.join(departmentDirectory, name), originals[1]);
+  let app = await start(root);
+  try {
+    const tree = await app.request('GET', '/tree');
+    const meetingId = tree.data.folders.find((folder) => folder.dateKey === '2026-12-04').id;
+    const files = await filesInTree(app, meetingId);
+    assert.equal(files.length, 2);
+    assert.deepEqual(files.map((file) => file.attachmentNumber), [1, 2]);
+    assert.ok(files.some((file) => file.name === name));
+    assert.equal(new Set(files.map((file) => file.name)).size, 2);
+    assert.equal(new Set(files.map((file) => file.path)).size, 2);
+    for (const file of files) {
+      assert.equal(file.department, '교무');
+      assert.equal(file.path, `26.12.04./별첨/교무/${file.name}`);
+    }
+    await app.close();
+    app = await start(root);
+    assert.deepEqual(await filesInTree(app, meetingId), files);
+    const zip = await app.raw(`/download/meeting?id=${meetingId}`);
+    assert.equal(zip.status, 200);
+    const entries = unzipSync(new Uint8Array(await zip.arrayBuffer()));
+    assert.equal(Object.keys(entries).length, 2);
+    for (const original of originals) {
+      const file = files.find((item) => item.md5Checksum === hash(original));
+      assert.ok(file);
+      await assertRaw(app, file.id, original, MIME.pdf);
+      assert.equal(hash(entries[`별첨/교무/${file.name}`]), hash(original));
+    }
+    const renamed = files.find((file) => file.name !== name);
+    const replacement = await pdfFixture(3);
+    const replaced = await app.upload(meetingId, renamed.name, replacement, renamed.id);
+    assert.equal(replaced.status, 200, JSON.stringify(replaced));
+    await app.close();
+    app = await start(root);
+    const restored = await filesInTree(app, meetingId);
+    assert.deepEqual(restored.map((file) => [file.id, file.name]), files.map((file) => [file.id, file.name]));
+    await assertRaw(app, renamed.id, replacement, MIME.pdf);
+  } finally { await app.close(); }
+});
+
 it('keeps PDF annotations in mixed ZIP downloads while rejecting Excel memo access for ordinary users', async () => {
   const pdf = await pdfFixture();
   const app = await start();
@@ -286,10 +336,10 @@ it('keeps PDF annotations in mixed ZIP downloads while rejecting Excel memo acce
     const zipResponse = await app.raw(`/download/meeting?id=${meetingId}`, userCookie);
     assert.equal(zipResponse.status, 200);
     const entries = unzipSync(new Uint8Array(await zipResponse.arrayBuffer()));
-    assert.deepEqual(Object.keys(entries).sort(), ['별첨/[기획] 필기.pdf', '별첨/[교무] 표.xls', '별첨/[입학] 통계.xlsx'].sort());
-    assert.notEqual(hash(entries['별첨/[기획] 필기.pdf']), hash(pdf));
-    assert.equal(hash(entries['별첨/[교무] 표.xls']), hash(excelFixture('xls')));
-    assert.equal(hash(entries['별첨/[입학] 통계.xlsx']), hash(excelFixture('xlsx')));
+    assert.deepEqual(Object.keys(entries).sort(), ['별첨/기획/[기획] 필기.pdf', '별첨/교무/[교무] 표.xls', '별첨/입학/[입학] 통계.xlsx'].sort());
+    assert.notEqual(hash(entries['별첨/기획/[기획] 필기.pdf']), hash(pdf));
+    assert.equal(hash(entries['별첨/교무/[교무] 표.xls']), hash(excelFixture('xls')));
+    assert.equal(hash(entries['별첨/입학/[입학] 통계.xlsx']), hash(excelFixture('xlsx')));
     assert.equal(app.server.store.memosFor('user_sheet11', xlsx.data.id).length, 0);
   } finally { await app.close(); }
 });
@@ -306,9 +356,70 @@ it('downloads an Excel-only meeting and preserves separate files with the same b
     const response = await app.raw(`/download/meeting?id=${meetingId}`);
     assert.equal(response.status, 200);
     const entries = unzipSync(new Uint8Array(await response.arrayBuffer()));
-    assert.deepEqual(Object.keys(entries).sort(), ['별첨/같은이름.xls', '별첨/같은이름.xlsx'].sort());
-    assert.equal(hash(entries['별첨/같은이름.xls']), hash(excelFixture('xls')));
-    assert.equal(hash(entries['별첨/같은이름.xlsx']), hash(excelFixture('xlsx')));
+    assert.deepEqual(Object.keys(entries).sort(), ['별첨/기타/같은이름.xls', '별첨/기타/같은이름.xlsx'].sort());
+    assert.equal(hash(entries['별첨/기타/같은이름.xls']), hash(excelFixture('xls')));
+    assert.equal(hash(entries['별첨/기타/같은이름.xlsx']), hash(excelFixture('xlsx')));
+  } finally { await app.close(); }
+});
+
+it('keeps same-named documents from different departments distinct in the viewer, downloads and archive', async () => {
+  const app = await start();
+  try {
+    const meetingId = await app.meeting();
+    const name = '현황.pdf';
+    const teams = [
+      { department: '기획', bytes: await pdfFixture(1) },
+      { department: '교무', bytes: await pdfFixture(2) },
+    ];
+    for (const team of teams) {
+      const result = await app.upload(meetingId, name, team.bytes, undefined, team.department);
+      assert.equal(result.status, 200, JSON.stringify(result));
+      team.id = result.data.id;
+    }
+    assert.notEqual(teams[0].id, teams[1].id);
+    assert.equal((await app.upload(meetingId, name, teams[1].bytes, undefined, '기획')).status, 409);
+    assert.equal((await app.upload(meetingId, name, teams[1].bytes, undefined, '없는처')).status, 400);
+    const files = await filesInTree(app, meetingId);
+    const archive = await app.raw(`/download/meeting?id=${meetingId}`);
+    assert.equal(archive.status, 200);
+    const entries = unzipSync(new Uint8Array(await archive.arrayBuffer()));
+    assert.equal(Object.keys(entries).length, 2);
+    for (const team of teams) {
+      const file = files.find((item) => item.id === team.id);
+      assert.equal(file.name, name);
+      assert.equal(file.attachmentNumber, 1);
+      assert.equal(file.path, `26.12.03./별첨/${team.department}/${name}`);
+      assert.equal(hash(entries[`별첨/${team.department}/${name}`]), hash(team.bytes));
+      await assertRaw(app, team.id, team.bytes, MIME.pdf, '/download/file');
+    }
+    const moved = teams[0];
+    const route = `/admin/files/${moved.id}/department`;
+    assert.equal((await app.request('POST', route, { department: '교무' })).status, 409);
+    assert.equal((await app.request('POST', route, { department: '없는처' })).status, 400);
+    const sibling = await app.upload(meetingId, '후속.pdf', moved.bytes, undefined, '기획');
+    const destination = await app.upload(meetingId, '첫 자료.xlsx', excelFixture('xlsx'), undefined, '행정');
+    assert.equal(sibling.status, 200);
+    assert.equal(destination.status, 200);
+    assert.equal((await app.request('PUT', `/admin/files/${moved.id}/change-notice`, { enabled: true })).status, 200);
+    assert.equal((await app.request('PUT', '/memos', { annotation: memo(moved.id) })).status, 200);
+    assert.equal((await app.request('POST', route, { department: '행정' })).status, 200);
+    assert.equal((await app.request('POST', route, { department: '행정' })).status, 200);
+    const after = await filesInTree(app, meetingId);
+    const movedPath = `26.12.03./별첨/행정/${name}`;
+    assert.equal(after.find((file) => file.id === moved.id).path, movedPath);
+    assert.deepEqual(after.filter((file) => file.department === '행정').map((file) => [file.id, file.attachmentNumber]),
+      [[destination.data.id, 1], [moved.id, 2]]);
+    assert.deepEqual(after.filter((file) => file.department === '기획').map((file) => [file.id, file.attachmentNumber]), [[sibling.data.id, 1]]);
+    assert.deepEqual((await app.request('GET', '/pulse')).data.changeNotices, [{ fileId: moved.id, path: movedPath }]);
+    const annotations = (await app.request('GET', `/memos?fileId=${moved.id}`)).data.annotations;
+    assert.equal(annotations[0].content, 'PDF 검토 메모');
+    assert.equal(annotations[0].path, movedPath);
+    await assertRaw(app, moved.id, moved.bytes, MIME.pdf);
+    const updatedArchive = await app.raw(`/download/meeting?id=${meetingId}`);
+    assert.equal(updatedArchive.status, 200);
+    const updatedEntries = unzipSync(new Uint8Array(await updatedArchive.arrayBuffer()));
+    assert.ok(updatedEntries[`별첨/행정/${name}`]);
+    assert.equal(updatedEntries[`별첨/기획/${name}`], undefined);
   } finally { await app.close(); }
 });
 
@@ -325,14 +436,14 @@ it('downloads every meeting in the same date folder while excluding materials fr
     for (const result of [first, second, other]) assert.equal(result.status, 200, JSON.stringify(result));
     const tree = await app.request('GET', '/tree');
     const folder = tree.data.folders.find((item) => item.dateKey === '2026-12-03');
-    const visibleFiles = folder.children.flatMap((item) => item.children || []);
+    const visibleFiles = await filesInTree(app, folder.id);
     assert.deepEqual(visibleFiles.map((file) => file.id).sort(), [first.data.id, second.data.id].sort());
     const response = await app.raw(`/download/meeting?id=${folder.id}`);
     assert.equal(response.status, 200);
     const entries = unzipSync(new Uint8Array(await response.arrayBuffer()));
-    assert.deepEqual(Object.keys(entries).sort(), ['별첨/[기획] 첫회의.pdf', '별첨/[교무] 두번째회의.xls'].sort());
-    assert.equal(hash(entries['별첨/[기획] 첫회의.pdf']), hash(pdf));
-    assert.equal(hash(entries['별첨/[교무] 두번째회의.xls']), hash(excelFixture('xls')));
+    assert.deepEqual(Object.keys(entries).sort(), ['별첨/기획/[기획] 첫회의.pdf', '별첨/교무/[교무] 두번째회의.xls'].sort());
+    assert.equal(hash(entries['별첨/기획/[기획] 첫회의.pdf']), hash(pdf));
+    assert.equal(hash(entries['별첨/교무/[교무] 두번째회의.xls']), hash(excelFixture('xls')));
   } finally { await app.close(); }
 });
 
@@ -372,7 +483,7 @@ it('preserves IDs and ordering across PDF and Excel replacements and clears obso
   try {
     const meetingId = await app.meeting();
     const first = await app.upload(meetingId, '[교무] 시작.pdf', pdf);
-    const second = await app.upload(meetingId, '[학생] 유지.xlsx', excelFixture('xlsx'));
+    const second = await app.upload(meetingId, '[학생] 유지.xlsx', excelFixture('xlsx'), undefined, '교무');
     assert.equal(first.status, 200);
     assert.equal(second.status, 200);
     const order = (await filesInTree(app, meetingId)).map((file) => file.id);
@@ -404,7 +515,9 @@ it('preserves IDs and ordering across PDF and Excel replacements and clears obso
     assertError(await app.upload(meetingId, '[학생] 유지.xlsx', excelFixture('xlsx'), first.data.id), 409, 'CONFLICT');
     assertError(await app.upload(meetingId, '거부.hwpx', xlsxBytes, first.data.id), 400, 'UNSUPPORTED_FILE_TYPE');
     // A retired visible PDF alias from a restored backup must not reappear.
-    fs.writeFileSync(path.join(app.root, '26.12.03.', '별첨', '[교무] 시작.pdf'), pdf);
+    const retiredAlias = path.join(app.root, first.data.path);
+    fs.mkdirSync(path.dirname(retiredAlias), { recursive: true });
+    fs.writeFileSync(retiredAlias, pdf);
     await app.close();
     app = await start(app.root);
     assert.deepEqual((await filesInTree(app, meetingId)).map((file) => file.id), order);
@@ -551,7 +664,9 @@ it('allows deleted Excel names to be reused without importing retired PDF aliase
     assert.equal(direct.status, 200);
     const replaced = await app.upload(meetingId, '최신표.xls', excelFixture('xls'), direct.data.id);
     assert.equal(replaced.status, 200);
-    fs.writeFileSync(path.join(app.root, '26.12.03.', '별첨', '이전PDF.pdf'), pdf);
+    const retiredAlias = path.join(app.root, direct.data.path);
+    fs.mkdirSync(path.dirname(retiredAlias), { recursive: true });
+    fs.writeFileSync(retiredAlias, pdf);
     await app.close();
     app = await start(app.root);
     const tree = await filesInTree(app, meetingId);
@@ -592,9 +707,9 @@ it('downloads a consistent mixed meeting snapshot when an Excel generation chang
       assert.equal(response.status, 200);
       const entries = unzipSync(new Uint8Array(await response.arrayBuffer()));
       assert.equal(replaced, true);
-      assert.deepEqual(Object.keys(entries).sort(), ['별첨/[기획] 첫째.pdf', '별첨/[교무] 둘째.xls'].sort());
-      assert.equal(hash(entries['별첨/[기획] 첫째.pdf']), hash(pdf));
-      assert.equal(hash(entries['별첨/[교무] 둘째.xls']), hash(excelFixture('xls')));
+      assert.deepEqual(Object.keys(entries).sort(), ['별첨/기획/[기획] 첫째.pdf', '별첨/교무/[교무] 둘째.xls'].sort());
+      assert.equal(hash(entries['별첨/기획/[기획] 첫째.pdf']), hash(pdf));
+      assert.equal(hash(entries['별첨/교무/[교무] 둘째.xls']), hash(excelFixture('xls')));
       assert.equal(hash(fs.readFileSync(path.join(app.root, oldPath))), hash(excelFixture('xls')));
       assert.equal((await filesInTree(app, meetingId)).find((file) => file.id === second.data.id).name, '[교무] 최신.xlsx');
       await assertRaw(app, second.data.id, excelFixture('xlsx'), MIME.xlsx);

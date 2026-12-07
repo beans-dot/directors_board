@@ -2109,6 +2109,15 @@ table.data th {
   color: var(--muted);
   font-size: 13px;
 }
+.material-department {
+  flex-direction: row;
+  align-items: center;
+  font-size: 13px;
+}
+.material-department select {
+  min-width: 0;
+  flex: 1;
+}
 .material-drop {
   position: relative;
   display: flex;
@@ -2222,6 +2231,11 @@ table.data th {
 .material-file-title {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.material-file-number {
+  flex: none;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
 }
 .material-file-name small {
   flex: none;

@@ -7,7 +7,7 @@ import { openStore, tokenHash } from './db.mjs';
 import { composePdf, contentDisposition, zipPdfs } from './composePdf.mjs';
 import { autoMeetingPlan, nextFixedMeetingDate, todayKey, weekdayKey } from './holiday.mjs';
 import { BUCKETS, defaultDbPath, defaultMaterialsDir, ensureRoot, parseDateKey, parseFolderName, resolveInside } from './materials.mjs';
-import { manualOrderKey, preserveExistingOrder, sortUploadedAttachments } from './fileOrder.mjs';
+import { ATTACHMENT_DEPARTMENTS, departmentFromName } from './fileOrder.mjs';
 import { documentMime, isPdfName, isSpreadsheetName, MAX_UPLOAD_BYTES, uploadName, validateUpload } from './documentFormats.mjs';
 
 const SESSION_MS = 8 * 60 * 60 * 1000;
@@ -159,7 +159,7 @@ function fileChangeNotices(store) {
     const meeting = file && store.meeting(file.meeting_id);
     if (!file || file.deleted || !meeting || meeting.hidden || seen.has(file.id)) return [];
     seen.add(file.id);
-    return [{ fileId: file.id, path: storedPath(meeting.folder_date, file.category, file.name) }];
+    return [{ fileId: file.id, path: materialPath(meeting, file) }];
   });
 }
 
@@ -198,6 +198,14 @@ function storedPath(folderDate, bucket, name) {
   return name ? `${folderDate}/${bucket}/${name}` : `${folderDate}/${bucket}`;
 }
 
+function materialBucket(category, department) {
+  return category === '별첨' ? `${category}/${department}` : category;
+}
+
+function materialPath(meeting, file) {
+  return storedPath(meeting.folder_date, materialBucket(file.category, file.department), file.name);
+}
+
 function fileNode(meeting, file) {
   return {
     id: file.id,
@@ -208,7 +216,7 @@ function fileNode(meeting, file) {
     modifiedTime: file.updated_at,
     md5Checksum: file.sha256,
     size: file.size,
-    path: storedPath(meeting.folder_date, file.category, file.name),
+    path: materialPath(meeting, file),
     ...originalMetadata(file),
   };
 }
@@ -225,6 +233,7 @@ function originalMetadata(file) {
 }
 
 function treeOf(store) {
+  const attachmentNumbers = store.attachmentNumbers();
   const byDate = new Map();
   for (const meeting of store.meetings()) {
     const list = byDate.get(meeting.folder_date) || [];
@@ -233,7 +242,27 @@ function treeOf(store) {
   }
   const folders = [...byDate.values()].map((meetings) => {
     const meeting = meetings[0];
-    const files = meetings.flatMap((item) => store.filesFor(item.id).map((file) => ({ meeting: item, file })));
+    const files = meetings.flatMap((item) => store.filesFor(item.id));
+    function childrenFor(bucket) {
+      const members = files.filter((file) => file.category === bucket);
+      if (bucket !== '별첨') {
+        return members.map((file, index) => ({ ...fileNode(meeting, file), sortOrder: index + 1 }));
+      }
+      return ATTACHMENT_DEPARTMENTS.flatMap((department, index) => {
+        const matches = members.filter((file) => file.department === department);
+        if (!matches.length) return [];
+        matches.sort((a, b) => attachmentNumbers.get(a.id) - attachmentNumbers.get(b.id));
+        return [{
+          id: `${meeting.folder_date}:${bucket}:${department}`,
+          name: department, kind: 'folder', mimeType: 'application/vnd.google-apps.folder', isPdf: false,
+          path: storedPath(meeting.folder_date, bucket, department), sortOrder: index + 1,
+          children: matches.map((file) => {
+            const number = attachmentNumbers.get(file.id);
+            return { ...fileNode(meeting, file), department, sortOrder: number, attachmentNumber: number };
+          }),
+        }];
+      });
+    }
     return {
       id: meeting.id,
       name: meeting.folder_date,
@@ -253,9 +282,7 @@ function treeOf(store) {
         mimeType: 'application/vnd.google-apps.folder',
         isPdf: false,
         path: storedPath(meeting.folder_date, bucket),
-        children: files.filter((item) => item.file.category === bucket).map((item, index) => ({
-          ...fileNode(item.meeting, item.file), sortOrder: index + 1,
-        })),
+        children: childrenFor(bucket),
       })),
     };
   });
@@ -274,6 +301,7 @@ function meetingFolders(store) {
 }
 
 function meetingAdmin(store) {
+  const attachmentNumbers = store.attachmentNumbers();
   return store.meetings().map((meeting) => ({
     id: meeting.id,
     dateKey: meeting.date_key,
@@ -284,6 +312,7 @@ function meetingAdmin(store) {
       id: file.id,
       name: file.name,
       category: file.category,
+      ...(file.category === '별첨' && { department: file.department, attachmentNumber: attachmentNumbers.get(file.id) }),
       sortOrder: file.sort_order,
       size: file.size,
       ...originalMetadata(file),
@@ -346,10 +375,28 @@ async function prepareMaterial(req, fallbackName) {
   return { ...info, bytes };
 }
 
+function reserveMaterialPath(store, meeting, category, department, name, id) {
+  const rel = storedPath(meeting.folder_date, materialBucket(category, department), name);
+  const collision = store.fileByPath(rel);
+  // A migrated record may still have a flat legacy rel_path for the same displayed name.
+  const sameName = category === '별첨' && store.attachmentWithName(meeting.date_key, department, name, id);
+  if ((collision && !collision.deleted && collision.id !== id) || sameName) {
+    fail(409, 'CONFLICT', '같은 이름의 자료가 있습니다. 파일 이름이나 대상 폴더를 확인해 주세요.');
+  }
+  store.retireDeletedPath(rel);
+  return rel;
+}
+
+function retireFileAliases(store, file) {
+  store.putSetting(`retiredPath:${file.rel_path}`, '1');
+  if (file.content_path && !file.content_path.startsWith('.') && file.content_path !== file.rel_path) {
+    store.putSetting(`retiredPath:${file.content_path}`, '1');
+  }
+}
+
 // Keep immutable source files. Publish each new generation in one SQLite commit.
-function saveMaterial(root, store, meeting, bucket, prepared, expectedFile = null) {
+function saveMaterial(root, store, meeting, bucket, department, prepared, expectedFile = null) {
   const id = expectedFile?.id || newId('f_');
-  const rel = storedPath(meeting.folder_date, bucket, prepared.name);
   const generation = crypto.randomBytes(16).toString('hex');
   const contentPath = `.materials/${id}/${generation}.${prepared.extension}`;
   const originalPath = isSpreadsheetName(prepared.name) ? contentPath : '';
@@ -362,9 +409,7 @@ function saveMaterial(root, store, meeting, bucket, prepared, expectedFile = nul
         const current = store.file(id);
         if (!current || fileVersion(current) !== fileVersion(expectedFile)) fail(409, 'CONFLICT', '업로드 중 다른 화면에서 자료를 변경했습니다. 목록을 새로고침한 뒤 다시 시도해 주세요.');
       }
-      const collision = store.fileByPath(rel);
-      if (collision && !collision.deleted && collision.id !== id) fail(409, 'CONFLICT', '같은 이름의 자료가 있습니다. 교체를 사용해 주세요.');
-      store.retireDeletedPath(rel);
+      const rel = reserveMaterialPath(store, meeting, bucket, department, prepared.name, id);
       writeOriginal(root, contentPath, prepared.bytes);
       written.push(contentPath);
       const stamp = nowIso();
@@ -376,17 +421,16 @@ function saveMaterial(root, store, meeting, bucket, prepared, expectedFile = nul
       };
       if (expectedFile) {
         // Prevent a leftover legacy alias from being imported after a crash.
-        store.putSetting(`retiredPath:${expectedFile.rel_path}`, '1');
+        retireFileAliases(store, expectedFile);
         store.updateFileBytes(id, fields);
       } else {
         store.insertFile({
-          id, meeting_id: meeting.id, category: bucket, name: fields.name,
-          sort_order: store.nextSort(meeting.id, bucket), rel_path: rel,
+          id, meeting_id: meeting.id, category: bucket, department, name: fields.name,
+          sort_order: store.nextSort(meeting.id, bucket, department), rel_path: rel,
           size: fields.size, sha256: fields.sha256, created_at: stamp, updated_at: stamp,
           content_path: contentPath, original_path: originalPath,
           original_name: fields.originalName, original_sha256: fields.originalSha256,
         });
-        if (bucket === '별첨') sortUploadedAttachments(store, meeting.id);
       }
       store.putSetting('treeRefreshAt', stamp);
     });
@@ -398,7 +442,8 @@ function saveMaterial(root, store, meeting, bucket, prepared, expectedFile = nul
   }
   // Retain published generations for in-flight downloads and coherent backups.
   // Legacy date-folder aliases are excluded from re-import by retiredPath above.
-  return { id, name: prepared.name, path: rel, ...originalMetadata(store.file(id)) };
+  const saved = store.file(id);
+  return { id, name: saved.name, path: materialPath(meeting, saved), ...(department && { department }), ...originalMetadata(saved) };
 }
 
 function annotationOf(row, meeting, file) {
@@ -411,7 +456,7 @@ function annotationOf(row, meeting, file) {
   return {
     id: row.id,
     driveFileId: row.file_id,
-    path: storedPath(meeting.folder_date, file.category, file.name),
+    path: materialPath(meeting, file),
     folderDate: meeting.folder_date,
     topFolder: file.category,
     page: row.page,
@@ -583,7 +628,49 @@ function saveOfficers(store, rows) {
   });
 }
 
+function* legacyEntries(dir, bucket, department = '') {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  // Give flat legacy files priority over any newly imported department folders.
+  for (const entry of entries) {
+    if (entry.isFile() && /\.(pdf|xls|xlsx)$/i.test(entry.name)) {
+      yield {
+        name: entry.name, full: path.join(dir, entry.name),
+        department: bucket === '별첨' ? department || departmentFromName(entry.name) : '',
+      };
+    }
+  }
+  if (bucket === '별첨' && !department) {
+    for (const entry of entries) {
+      if (entry.isDirectory() && ATTACHMENT_DEPARTMENTS.includes(entry.name)) {
+        yield* legacyEntries(path.join(dir, entry.name), bucket, entry.name);
+      }
+    }
+  }
+}
+
+function legacyAttachmentLocation(store, parsed, file, sourcePath) {
+  const ext = path.extname(file.name);
+  const base = file.name.slice(0, -ext.length);
+  let name = file.name;
+  let rel = sourcePath;
+  for (let suffix = 2; ; suffix++) {
+    const occupied = store.fileByPath(rel);
+    if ((!occupied || occupied.deleted) && !store.attachmentWithName(parsed.dateKey, file.department, name, '')) {
+      store.retireDeletedPath(rel);
+      return { name, rel };
+    }
+    name = `${base} (${suffix})${ext}`;
+    rel = storedPath(parsed.folderDate, materialBucket('별첨', file.department), name);
+  }
+}
+
 function importLegacy(store, root) {
+  let imported = false;
   let entries = [];
   try {
     entries = fs.readdirSync(root, { withFileTypes: true });
@@ -596,18 +683,11 @@ function importLegacy(store, root) {
     if (!parsed) continue;
     for (const bucket of BUCKETS) {
       const dir = path.join(root, entry.name, bucket);
-      let files = [];
-      try {
-        files = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const file of files) {
-        if (!file.isFile() || !/\.(pdf|xls|xlsx)$/i.test(file.name)) continue;
-        const rel = `${entry.name}/${bucket}/${file.name}`;
-        if (store.fileByPath(rel) || store.setting(`retiredPath:${rel}`) === '1') continue;
-        const full = path.join(dir, file.name);
-        const bytes = fs.readFileSync(full);
+      for (const file of legacyEntries(dir, bucket)) {
+        const sourcePath = path.relative(root, file.full).split(path.sep).join('/');
+        if (store.hasLegacySource(sourcePath) || store.setting(`retiredPath:${sourcePath}`) === '1') continue;
+        if (bucket !== '별첨' && store.fileByPath(sourcePath)) continue;
+        const bytes = fs.readFileSync(file.full);
         if (!isPdfName(file.name)) {
           try { validateUpload(bytes, path.extname(file.name).slice(1).toLowerCase()); }
           catch { continue; }
@@ -617,22 +697,29 @@ function importLegacy(store, root) {
           const stamp = nowIso();
           store.insertMeeting({ id, dateKey: parsed.dateKey, folderDate: parsed.folderDate, time: '09:00', title: '', createdAt: stamp, updatedAt: stamp });
         }
-        const stat = fs.statSync(full);
+        const stat = fs.statSync(file.full);
+        const location = bucket === '별첨'
+          ? legacyAttachmentLocation(store, parsed, file, sourcePath)
+          : { name: file.name, rel: sourcePath };
         store.insertFile({
           id: newId('f_'),
           meeting_id: id,
           category: bucket,
-          name: file.name,
-          sort_order: store.nextSort(id, bucket),
-          rel_path: rel,
+          department: file.department,
+          name: location.name,
+          sort_order: store.nextSort(id, bucket, file.department),
+          rel_path: location.rel,
+          content_path: location.rel === sourcePath ? '' : sourcePath,
           size: stat.size,
           sha256: sha256(bytes),
           created_at: stat.mtime.toISOString(),
           updated_at: stat.mtime.toISOString(),
         });
+        imported = true;
       }
     }
   }
+  if (imported) store.putSetting('treeRefreshAt', nowIso());
 }
 
 function autoWeekdayOf(store) {
@@ -692,8 +779,7 @@ function ensureDateFolders(store, root) {
 export function createApiServer(root, options = {}) {
   const base = ensureRoot(root);
   const store = openStore(options.dbPath || defaultDbPath(base));
-  importLegacy(store, base);
-  preserveExistingOrder(store);
+  store.tx(() => importLegacy(store, base));
   ensureDateFolders(store, base);
   const server = http.createServer((req, res) => {
     void handle(req, res, base, store);
@@ -892,8 +978,9 @@ async function handle(req, res, root, store) {
       const used = new Set();
       for (const [index, file] of files.entries()) {
         const composed = await composedFile(root, store, session, file, snapshots[index]);
-        let name = `${file.category}/${file.name}`;
-        if (used.has(name)) name = `${file.category}/${file.sort_order}_${file.name}`;
+        const bucket = materialBucket(file.category, file.department);
+        let name = `${bucket}/${file.name}`;
+        for (let suffix = 2; used.has(name); suffix++) name = `${bucket}/${suffix}_${file.name}`;
         used.add(name);
         entries.push({ name, bytes: new Uint8Array(composed.bytes) });
       }
@@ -1059,8 +1146,15 @@ async function handle(req, res, root, store) {
         /* keep raw */
       }
       if (!BUCKETS.includes(bucket)) fail(400, 'INVALID_INPUT', '구분은 본문, 별첨, 규정 중 하나여야 합니다.');
+      let department = '';
+      if (req.headers['x-department'] !== undefined) {
+        try { department = decodeURIComponent(req.headers['x-department']); }
+        catch { fail(400, 'INVALID_INPUT', '별첨 자료를 넣을 처를 확인해 주세요.'); }
+        if (bucket !== '별첨' || !ATTACHMENT_DEPARTMENTS.includes(department)) fail(400, 'INVALID_INPUT', '별첨 자료를 넣을 처를 확인해 주세요.');
+      }
       const prepared = await prepareMaterial(req);
-      const saved = saveMaterial(root, store, meeting, bucket, prepared);
+      if (bucket === '별첨' && !department) department = departmentFromName(prepared.name);
+      const saved = saveMaterial(root, store, meeting, bucket, department, prepared);
       sendJson(res, 200, { ok: true, data: saved });
       return;
     }
@@ -1072,8 +1166,28 @@ async function handle(req, res, root, store) {
       const meeting = store.meeting(file.meeting_id);
       if (!meeting || meeting.hidden) fail(404, 'NOT_FOUND', '회의를 찾을 수 없습니다.');
       const prepared = await prepareMaterial(req, file.name);
-      const saved = saveMaterial(root, store, meeting, file.category, prepared, file);
+      const saved = saveMaterial(root, store, meeting, file.category, file.department, prepared, file);
       sendJson(res, 200, { ok: true, data: saved });
+      return;
+    }
+    const departmentMatch = pathname.match(/^\/admin\/files\/([A-Za-z0-9_-]+)\/department$/);
+    if (req.method === 'POST' && departmentMatch) {
+      requireAdmin(store, req);
+      const body = JSON.parse((await readBody(req, 8192)).toString('utf8') || '{}');
+      if (!ATTACHMENT_DEPARTMENTS.includes(body.department)) fail(400, 'INVALID_INPUT', '이동할 처를 확인해 주세요.');
+      store.tx(() => {
+        const file = store.file(departmentMatch[1]);
+        const meeting = file && store.meeting(file.meeting_id);
+        if (!file || file.deleted || !meeting || meeting.hidden) fail(404, 'NOT_FOUND', '자료를 찾을 수 없습니다.');
+        if (file.category !== '별첨') fail(400, 'INVALID_INPUT', '별첨 자료만 처를 이동할 수 있습니다.');
+        if (file.department === body.department) return;
+        const rel = reserveMaterialPath(store, meeting, file.category, body.department, file.name, file.id);
+        const position = store.nextSort(meeting.id, file.category, body.department);
+        retireFileAliases(store, file);
+        store.moveAttachment(file.id, body.department, rel, position);
+        store.putSetting('treeRefreshAt', nowIso());
+      });
+      sendJson(res, 200, { ok: true, data: { ok: true } });
       return;
     }
     if (req.method === 'POST' && pathname === '/admin/folders/delete') {
@@ -1088,12 +1202,13 @@ async function handle(req, res, root, store) {
       store.tx(() => {
         for (const meeting of targets) {
           for (const file of store.filesFor(meeting.id)) {
+            retireFileAliases(store, file);
             const stored = readOriginal(root, file.content_path || file.rel_path);
             if (stored) {
               const trashPath = `.trash/${file.id}${path.extname(file.name).toLowerCase()}`;
               writeOriginal(root, trashPath, stored.bytes);
               // A legacy alias may be removed with its date folder below.
-              if (!file.content_path) store.db.prepare('UPDATE files SET content_path = ? WHERE id = ?').run(trashPath, file.id);
+              if (!file.content_path.startsWith('.')) store.db.prepare('UPDATE files SET content_path = ? WHERE id = ?').run(trashPath, file.id);
             }
             store.markFileDeleted(file.id, stamp);
           }
@@ -1126,7 +1241,12 @@ async function handle(req, res, root, store) {
       const stamp = nowIso();
       store.tx(() => {
         const stored = readOriginal(root, file.content_path || file.rel_path);
-        if (stored) writeOriginal(root, `.trash/${file.id}${path.extname(file.name).toLowerCase()}`, stored.bytes);
+        if (stored) {
+          const trashPath = `.trash/${file.id}${path.extname(file.name).toLowerCase()}`;
+          writeOriginal(root, trashPath, stored.bytes);
+          if (!file.content_path.startsWith('.')) store.db.prepare('UPDATE files SET content_path = ? WHERE id = ?').run(trashPath, file.id);
+        }
+        retireFileAliases(store, file);
         store.markFileDeleted(file.id, stamp);
         store.putSetting('treeRefreshAt', stamp);
       });
@@ -1135,19 +1255,22 @@ async function handle(req, res, root, store) {
     }
     if (req.method === 'POST' && pathname === '/admin/files/order') {
       requireAdmin(store, req);
-      const body = JSON.parse((await readBody(req, 8192)).toString('utf8') || '{}');
+      const body = JSON.parse((await readBody(req, 1024 * 1024)).toString('utf8') || '{}');
       const ids = Array.isArray(body.fileIds) ? body.fileIds.map(String) : [];
-      const first = store.file(ids[0] || '');
-      if (!first || first.deleted || new Set(ids).size !== ids.length) fail(400, 'INVALID_INPUT', '정렬할 자료를 확인해 주세요.');
-      const files = store.filesFor(first.meeting_id).filter((file) => file.category === first.category);
-      if (files.length !== ids.length || files.some((file) => !ids.includes(file.id))) {
-        fail(400, 'INVALID_INPUT', '같은 회의와 구분의 자료 전체를 정렬해 주세요.');
-      }
+      const members = new Set(ids);
       store.tx(() => {
-        ids.forEach((id, index) => {
-          store.setSort(id, index + 1);
-        });
-        store.putSetting(manualOrderKey(first.meeting_id, first.category), '1');
+        const first = store.file(ids[0] || '');
+        if (!first || first.deleted || members.size !== ids.length || store.meeting(first.meeting_id)?.hidden !== 0) {
+          fail(400, 'INVALID_INPUT', '정렬할 자료를 확인해 주세요.');
+        }
+        if (body.department !== undefined && body.department !== first.department) fail(400, 'INVALID_INPUT', '정렬할 처를 확인해 주세요.');
+        const files = store.filesFor(first.meeting_id).filter((file) => file.category === first.category && file.department === first.department);
+        if (files.length !== ids.length || files.some((file) => !members.has(file.id))) {
+          fail(400, 'INVALID_INPUT', '같은 회의와 자료 폴더의 파일 전체를 정렬해 주세요.');
+        }
+        // Other meetings can share the same dated folder. Only exchange this
+        // meeting's positions in that folder, including any gaps between them.
+        ids.forEach((id, index) => store.setSort(id, files[index].sort_order));
         store.putSetting('treeRefreshAt', nowIso());
       });
       sendJson(res, 200, { ok: true, data: { ok: true } });
@@ -1162,7 +1285,7 @@ async function handle(req, res, root, store) {
       const body = JSON.parse((await readBody(req, 8192)).toString('utf8') || '{}');
       if (typeof body.enabled !== 'boolean') fail(400, 'INVALID_INPUT', '변경 알림 설정을 확인해 주세요.');
       const notices = fileChangeNotices(store).filter((notice) => notice.fileId !== file.id);
-      if (body.enabled) notices.push({ fileId: file.id, path: storedPath(meeting.folder_date, file.category, file.name) });
+      if (body.enabled) notices.push({ fileId: file.id, path: materialPath(meeting, file) });
       store.putSetting('changeNotices', JSON.stringify(notices));
       sendJson(res, 200, { ok: true, data: { changeNotices: notices } });
       return;
