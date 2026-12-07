@@ -45,6 +45,46 @@ function assertNumberedFiles(folder, expectedIds) {
   assert.deepEqual(folder.children.map((file) => file.attachmentNumber), expectedIds.map((_, index) => index + 1));
 }
 
+const defaultDepartments = [
+  { id: '기획', name: '기획처' }, { id: '교무', name: '교무처' },
+  { id: '입학', name: '입학홍보처' }, { id: '산학', name: '산학협력처' },
+  { id: '학생', name: '학생취업처' }, { id: '행정', name: '행정지원처' },
+];
+
+it('seeds the department catalog once and restricts department changes to administrators', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'depthm-departments-'));
+  let app = await start(root);
+  const catalog = async () => (await app.request('GET', '/admin/home')).data.settings.attachmentDepartments;
+  const collection = '/admin/departments';
+  const planning = collection + '/' + encodeURIComponent('기획');
+  try {
+    assert.deepEqual(await catalog(), defaultDepartments);
+    await app.request('PUT', '/admin/officers', { officers: [{ id: 'user_dept111', name: '담당자', position: '처장' }] });
+    const login = await fetch(`http://127.0.0.1:${app.server.address().port}/login`, { method: 'POST',
+      headers: { 'X-Depthm-Request': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ officerId: 'user_dept111' }) });
+    assert.equal(login.status, 200);
+    const userCookie = login.headers.get('set-cookie').split(';')[0];
+    for (const [method, url, body] of [
+      ['POST', collection, { name: '연구지원처' }], ['PATCH', planning, { name: '전략기획처' }], ['DELETE', planning],
+    ]) {
+      assert.equal((await app.request(method, url, body, '')).status, 401);
+      assert.equal((await app.request(method, url, body, userCookie)).status, 403);
+    }
+    assert.equal((await app.request('POST', collection, { name: '   ' })).status, 400);
+    assert.equal((await app.request('POST', collection, { name: '기획처' })).status, 409);
+    assert.equal((await app.request('PATCH', planning, { name: '교무처' })).status, 409);
+    assert.deepEqual(await catalog(), defaultDepartments);
+    const deleted = await app.request('DELETE', planning);
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(deleted.data.attachmentDepartments, defaultDepartments.slice(1));
+    await new Promise((resolve) => app.server.close(resolve));
+    app = await start(root);
+    assert.deepEqual(await catalog(), defaultDepartments.slice(1));
+  } finally {
+    await new Promise((resolve) => app.server.close(resolve));
+  }
+});
+
 it('numbers uploads within their department and persists the new order after a drag, append, delete and restart', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'depthm-order-flow-'));
   let app = await start(root);
@@ -58,12 +98,12 @@ it('numbers uploads within their department and persists the new order after a d
     const third = await app.upload(id, '[입학] 공동자료.pdf', '별첨', undefined, '교무');
     const other = await app.upload(id, '회의록.pdf');
     const folders = await attachmentFolders(app, id);
-    assert.deepEqual(folders.map((folder) => folder.name).sort(), ['교무', '학생', '기타'].sort());
-    const education = folders.find((folder) => folder.name === '교무');
+    assert.deepEqual(folders.map((folder) => folder.name).sort(), ['교무처', '학생취업처', '기타'].sort());
+    const education = folders.find((folder) => folder.departmentId === '교무');
     assertNumberedFiles(education, [first, second, third]);
     assert.deepEqual(education.children.map((file) => file.name), ['[교무처 별첨10] 평가.pdf', '[교무처 별첨2] 평가.pdf', '[입학] 공동자료.pdf']);
-    assertNumberedFiles(folders.find((folder) => folder.name === '학생'), [student]);
-    assertNumberedFiles(folders.find((folder) => folder.name === '기타'), [other]);
+    assertNumberedFiles(folders.find((folder) => folder.departmentId === '학생'), [student]);
+    assertNumberedFiles(folders.find((folder) => folder.departmentId === '기타'), [other]);
     const home = await app.request('GET', '/admin/home');
     assert.equal(home.data.settings.meetings.find((item) => item.id === id).files.find((file) => file.id === third).department, '교무');
     const reorder = (fileIds) => app.request('POST', '/admin/files/order', { fileIds, department: '교무' });
@@ -72,16 +112,16 @@ it('numbers uploads within their department and persists the new order after a d
     }
     assert.equal((await reorder([third, second, first])).status, 200);
     const added = await app.upload(id, '[교무처 별첨1] 추가.pdf');
-    assertNumberedFiles((await attachmentFolders(app, id)).find((folder) => folder.name === '교무'), [third, second, first, added]);
+    assertNumberedFiles((await attachmentFolders(app, id)).find((folder) => folder.departmentId === '교무'), [third, second, first, added]);
     await app.upload(id, '[행정] 교체한 제목.pdf', '별첨', third);
     assert.equal((await app.request('POST', `/admin/files/${second}/delete`)).status, 200);
     assert.equal((await app.request('POST', `/admin/files/${other}/delete`)).status, 200);
     await new Promise((resolve) => app.server.close(resolve));
     app = await start(root);
     const after = await attachmentFolders(app, id);
-    assert.deepEqual(after.map((folder) => folder.name).sort(), ['교무', '학생'].sort());
-    assertNumberedFiles(after.find((folder) => folder.name === '교무'), [third, first, added]);
-    assertNumberedFiles(after.find((folder) => folder.name === '학생'), [student]);
+    assert.deepEqual(after.map((folder) => folder.name).sort(), ['교무처', '학생취업처'].sort());
+    assertNumberedFiles(after.find((folder) => folder.departmentId === '교무'), [third, first, added]);
+    assertNumberedFiles(after.find((folder) => folder.departmentId === '학생'), [student]);
   } finally {
     await new Promise((resolve) => app.server.close(resolve));
   }
@@ -149,6 +189,30 @@ it('saves change notices for all sessions, survives restart and follows replacem
   }
 });
 
+it('migrates a fixed-department installation without reclassifying manually assigned files', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'depthm-fixed-departments-'));
+  let app = await start(root);
+  try {
+    const meeting = await app.request('POST', '/admin/meetings', { dateKey: '2026-11-23', time: '10:00' });
+    const id = meeting.data.folderId;
+    const reassigned = await app.upload(id, '[교무] 이관 자료.pdf', '별첨', undefined, '학생');
+    const formerTreeVersion = (await app.request('GET', '/pulse')).data.treeRefreshAt;
+    await new Promise((resolve) => app.server.close(resolve));
+    const db = new DatabaseSync(path.join(root, '.depthm.sqlite'));
+    db.exec('DROP TABLE attachment_departments');
+    db.close();
+    app = await start(root);
+    const catalog = (await app.request('GET', '/admin/home')).data.settings.attachmentDepartments;
+    assert.deepEqual(catalog, defaultDepartments);
+    assert.notEqual((await app.request('GET', '/pulse')).data.treeRefreshAt, formerTreeVersion);
+    const folders = await attachmentFolders(app, id);
+    assert.deepEqual(folders.map((folder) => folder.name), ['학생취업처']);
+    assertNumberedFiles(folders.find((folder) => folder.departmentId === '학생'), [reassigned]);
+  } finally {
+    await new Promise((resolve) => app.server.close(resolve));
+  }
+});
+
 it('groups a pre-department database by bracketed names, retaining IDs, bytes and the relative manual order', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'depthm-legacy-order-'));
   const database = path.join(root, '.depthm.sqlite');
@@ -188,19 +252,21 @@ it('groups a pre-department database by bracketed names, retaining IDs, bytes an
     assert.ok(migratedToken);
     assert.notEqual(migratedToken, previousTreeToken);
     assert.equal((await app.request('GET', '/tree')).data.treeRefreshAt, migratedToken);
+    assert.deepEqual((await app.request('GET', '/admin/home')).data.settings.attachmentDepartments,
+      [...defaultDepartments, { id: '기타', name: '기타' }]);
     const added = await app.upload(meetingId, '[교무] 새 자료.pdf');
     const folders = await attachmentFolders(app, meetingId);
-    assertNumberedFiles(folders.find((folder) => folder.name === '교무'), ['f_legacy0', 'f_legacy2', added]);
-    assertNumberedFiles(folders.find((folder) => folder.name === '입학'), ['f_legacy1']);
-    assertNumberedFiles(folders.find((folder) => folder.name === '기타'), ['f_legacy3']);
+    assertNumberedFiles(folders.find((folder) => folder.departmentId === '교무'), ['f_legacy0', 'f_legacy2', added]);
+    assertNumberedFiles(folders.find((folder) => folder.departmentId === '입학'), ['f_legacy1']);
+    assertNumberedFiles(folders.find((folder) => folder.departmentId === '기타'), ['f_legacy3']);
     assert.equal((await app.request('POST', '/admin/files/f_legacy0/department', { department: '입학' })).status, 200);
     await new Promise((resolve) => app.server.close(resolve));
     app = await start(root);
     const replacementName = await app.upload(meetingId, names[0]);
     const restored = await attachmentFolders(app, meetingId);
-    assertNumberedFiles(restored.find((folder) => folder.name === '입학'), ['f_legacy1', 'f_legacy0']);
-    assertNumberedFiles(restored.find((folder) => folder.name === '교무'), ['f_legacy2', added, replacementName]);
-    assertNumberedFiles(restored.find((folder) => folder.name === '기타'), ['f_legacy3']);
+    assertNumberedFiles(restored.find((folder) => folder.departmentId === '입학'), ['f_legacy1', 'f_legacy0']);
+    assertNumberedFiles(restored.find((folder) => folder.departmentId === '교무'), ['f_legacy2', added, replacementName]);
+    assertNumberedFiles(restored.find((folder) => folder.departmentId === '기타'), ['f_legacy3']);
     const legacyFile = await fetch(`http://127.0.0.1:${app.server.address().port}/file?id=f_legacy0`, { headers: { Cookie: app.cookie } });
     assert.equal(legacyFile.status, 200);
     assert.equal(await legacyFile.text(), '%PDF-1.4\nlegacy 0');

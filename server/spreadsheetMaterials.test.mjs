@@ -362,6 +362,73 @@ it('downloads an Excel-only meeting and preserves separate files with the same b
   } finally { await app.close(); }
 });
 
+it('preserves file identity, numbering and downloads when administrators rename and move custom departments', async () => {
+  let app = await start();
+  const collection = '/admin/departments';
+  const urlFor = (id) => collection + '/' + encodeURIComponent(id);
+  const createDepartment = async (name) => {
+    const result = await app.request('POST', collection, { name });
+    assert.ok([200, 201].includes(result.status), JSON.stringify(result));
+    return result.data.attachmentDepartments.find((item) => item.name === name).id;
+  };
+  const foldersFor = async (meetingId) => {
+    const tree = await app.request('GET', '/tree');
+    const meeting = tree.data.folders.find((item) => item.id === meetingId);
+    return meeting.children.find((item) => item.name === '별첨').children;
+  };
+  try {
+    const source = await createDepartment('교육기획팀');
+    const target = await createDepartment('교육연구팀');
+    assert.notEqual(source, target);
+    const meeting = await app.meeting();
+    const laterMeeting = await app.meeting('2026-12-04');
+    const bytes = excelFixture('xlsx');
+    const add = async (meetingId, name, department) => {
+      const file = await app.upload(meetingId, name, bytes, undefined, department);
+      assert.equal(file.status, 200, JSON.stringify(file));
+      return file.data.id;
+    };
+    const first = await add(meeting, '보고.xlsx', source);
+    const second = await add(meeting, '요약.xlsx', source);
+    await add(meeting, '보고.xlsx', target);
+    const later = await add(laterMeeting, '차기자료.xlsx', source);
+    assert.equal((await app.request('POST', '/admin/files/order', { department: source, fileIds: [second, first] })).status, 200);
+    const before = (await foldersFor(meeting)).find((folder) => folder.departmentId === source);
+    const renamed = await app.request('PATCH', urlFor(source), { name: '교육지원팀' });
+    assert.equal(renamed.status, 200);
+    assert.ok(renamed.data.attachmentDepartments.some((item) => item.id === source && item.name === '교육지원팀'));
+    await app.close();
+    app = await start(app.root);
+    const folders = await foldersFor(meeting);
+    assert.deepEqual(folders.map((folder) => [folder.departmentId, folder.name]), [[source, '교육지원팀'], [target, '교육연구팀']]);
+    const after = folders[0];
+    assert.equal(after.id, before.id);
+    assert.equal(after.path, before.path);
+    assert.deepEqual(after.children.map((file) => [file.id, file.path, file.attachmentNumber, file.department]), [
+      [second, before.children[0].path, 1, source], [first, before.children[1].path, 2, source],
+    ]);
+    await assertRaw(app, first, bytes, MIME.xlsx, '/download/original');
+    const zip = await app.raw(`/download/meeting?id=${meeting}`);
+    assert.equal(zip.status, 200);
+    const entries = unzipSync(new Uint8Array(await zip.arrayBuffer()));
+    assert.deepEqual(Object.keys(entries).sort(), ['별첨/교육지원팀/보고.xlsx', '별첨/교육지원팀/요약.xlsx', '별첨/교육연구팀/보고.xlsx'].sort());
+    assert.equal(hash(entries['별첨/교육지원팀/보고.xlsx']), hash(bytes));
+    assert.equal((await app.request('POST', `/admin/files/${first}/department`, { department: target })).status, 409);
+    assert.equal((await app.request('POST', `/admin/files/${second}/department`, { department: target })).status, 200);
+    assert.equal((await app.request('POST', `/admin/files/${first}/delete`)).status, 200);
+    const remaining = await foldersFor(meeting);
+    assert.deepEqual(remaining.map((folder) => folder.departmentId), [target]);
+    assert.deepEqual(remaining[0].children.map((file) => [file.name, file.attachmentNumber]), [['보고.xlsx', 1], ['요약.xlsx', 2]]);
+    assert.equal((await app.request('DELETE', urlFor(source))).status, 409);
+    assert.equal((await app.request('POST', `/admin/files/${later}/department`, { department: target })).status, 200);
+    const deleted = await app.request('DELETE', urlFor(source));
+    assert.equal(deleted.status, 200);
+    assert.ok(!deleted.data.attachmentDepartments.some((item) => item.id === source));
+    assert.equal((await app.upload(meeting, '삭제된부서.xlsx', bytes, undefined, source)).status, 400);
+    await assertRaw(app, later, bytes, MIME.xlsx, '/download/file');
+  } finally { await app.close(); }
+});
+
 it('keeps same-named documents from different departments distinct in the viewer, downloads and archive', async () => {
   const app = await start();
   try {

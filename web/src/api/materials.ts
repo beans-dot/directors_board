@@ -1,5 +1,6 @@
 import type {
   Annotation,
+  AttachmentDepartment,
   ChangeNotice,
   DateFolder,
   FilePayload,
@@ -306,6 +307,34 @@ export async function moveMaterialToDepartment(fileId: string, department: strin
     body: JSON.stringify({ department }),
   });
   await readJson(response);
+}
+
+async function updateDepartmentList(
+  method: 'POST' | 'PATCH' | 'DELETE',
+  id?: string,
+  name?: string,
+): Promise<AttachmentDepartment[]> {
+  const path = id === undefined ? '' : `/${encodeURIComponent(id)}`;
+  const response = await fetch(`${BASE}/admin/departments${path}`, {
+    method,
+    credentials: 'include',
+    headers: requestHeaders(name === undefined ? undefined : { 'Content-Type': 'application/json' }),
+    body: name === undefined ? undefined : JSON.stringify({ name }),
+  });
+  const data = await readJson<{ attachmentDepartments: AttachmentDepartment[] }>(response);
+  return data.attachmentDepartments;
+}
+
+export function createAttachmentDepartment(name: string) {
+  return updateDepartmentList('POST', undefined, name);
+}
+
+export function renameAttachmentDepartment(id: string, name: string) {
+  return updateDepartmentList('PATCH', id, name);
+}
+
+export function deleteAttachmentDepartment(id: string) {
+  return updateDepartmentList('DELETE', id);
 }
 
 export async function setMaterialChangeNotice(fileId: string, enabled: boolean): Promise<ChangeNotice[]> {

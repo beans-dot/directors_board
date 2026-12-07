@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { downloadOriginalFile, fetchMaterialDocument, replaceMaterialFile, uploadMaterialFile } from '../api/materials';
+import {
+  createAttachmentDepartment, deleteAttachmentDepartment, downloadOriginalFile, fetchMaterialDocument,
+  renameAttachmentDepartment, replaceMaterialFile, uploadMaterialFile,
+} from '../api/materials';
 
 function json(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -10,6 +13,26 @@ describe('material source API', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('updates the department catalog using the stable ID and the authenticated admin API', async () => {
+    const list = [{ id: '입학', name: '입학홍보처' }];
+    const fetcher = vi.fn().mockImplementation(() => json(200, { ok: true, data: { attachmentDepartments: list } }));
+    vi.stubGlobal('fetch', fetcher);
+    expect(await createAttachmentDepartment('국제교육센터')).toEqual(list);
+    expect(await renameAttachmentDepartment('입학', '입학홍보처')).toEqual(list);
+    expect(await deleteAttachmentDepartment('입학')).toEqual(list);
+    const route = '/materials-api/admin/departments';
+    const existing = `${route}/${encodeURIComponent('입학')}`;
+    expect(fetcher.mock.calls.map(([url, init]) => [url, init.method, init.body])).toEqual([
+      [route, 'POST', JSON.stringify({ name: '국제교육센터' })],
+      [existing, 'PATCH', JSON.stringify({ name: '입학홍보처' })],
+      [existing, 'DELETE', undefined],
+    ]);
+    for (const [, init] of fetcher.mock.calls) {
+      expect(init.credentials).toBe('include');
+      expect(new Headers(init.headers).get('X-Depthm-Request')).toBe('1');
+    }
   });
 
   it.each([

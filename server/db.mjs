@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { departmentFromName } from './fileOrder.mjs';
+import { DEFAULT_DEPARTMENTS, departmentFromName, validDepartmentName } from './fileOrder.mjs';
 
 // Password/lock columns and table remain inert for compatibility with existing DBs
 // and deployment rollback. Login only uses the selected account and session.
@@ -118,6 +118,13 @@ function ensureOriginalFiles(db) {
 function ensureAttachmentDepartments(store) {
   store.tx(() => {
     const db = store.db;
+    const newCatalog = !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attachment_departments'").get();
+    if (newCatalog) {
+      db.exec(`CREATE TABLE attachment_departments (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, sort_order INTEGER NOT NULL
+      )`);
+      for (const { id, name } of DEFAULT_DEPARTMENTS) store.addDepartment(id, name);
+    }
     if (!db.prepare('PRAGMA table_info(files)').all().some((column) => column.name === 'department')) {
       db.exec("ALTER TABLE files ADD COLUMN department TEXT NOT NULL DEFAULT ''");
     }
@@ -131,14 +138,24 @@ function ensureAttachmentDepartments(store) {
       ORDER BY m.date_key, m.hidden, m.time, m.created_at, m.rowid, f.sort_order, f.name, f.rowid`).all();
     const update = db.prepare('UPDATE files SET department = ?, sort_order = ? WHERE id = ?');
     const positions = new Map();
+    const departments = store.departments();
     for (const row of rows) {
-      const department = departmentFromName(row.name);
+      const department = departmentFromName(row.name, departments) || '기타';
       const key = row.date_key + '/' + department;
       const position = positions.get(key) ?? store.nextSort(row.meeting_id, '별첨', department);
       update.run(department, position, row.id);
       positions.set(key, position + 1);
     }
-    if (rows.length) store.putSetting('treeRefreshAt', new Date().toISOString());
+    const missing = db.prepare(`SELECT DISTINCT f.department AS id FROM files f JOIN meetings m ON m.id = f.meeting_id
+      LEFT JOIN attachment_departments d ON d.id = f.department
+      WHERE f.category = '별첨' AND f.deleted = 0 AND m.hidden = 0 AND d.id IS NULL ORDER BY f.department`).all();
+    for (const { id } of missing) {
+      const base = validDepartmentName(id) ? id : '기존 부서';
+      let name = base;
+      for (let suffix = 2; store.departmentByName(name); suffix++) name = `${base} (${suffix})`;
+      store.addDepartment(id, name);
+    }
+    if (newCatalog || rows.length || missing.length) store.putSetting('treeRefreshAt', new Date().toISOString());
   });
 }
 
@@ -342,6 +359,42 @@ export class Store {
       OR (content_path = '' AND rel_path = ?) LIMIT 1`).get(rel, rel));
   }
 
+  departments() {
+    return this.db.prepare('SELECT id, name FROM attachment_departments ORDER BY sort_order, rowid').all();
+  }
+
+  department(id) {
+    return this.db.prepare('SELECT id, name FROM attachment_departments WHERE id = ?').get(id);
+  }
+
+  departmentByName(name) {
+    return this.db.prepare('SELECT id, name FROM attachment_departments WHERE name = ?').get(name);
+  }
+
+  addDepartment(id, name) {
+    this.db.prepare(`INSERT INTO attachment_departments (id, name, sort_order)
+      SELECT ?, ?, COALESCE(MAX(sort_order), 0) + 1 FROM attachment_departments`).run(id, name);
+    return id;
+  }
+
+  renameDepartment(id, name) {
+    this.db.prepare('UPDATE attachment_departments SET name = ? WHERE id = ?').run(name, id);
+  }
+
+  departmentHasFiles(id) {
+    return !!this.db.prepare(`SELECT 1 FROM files f JOIN meetings m ON m.id = f.meeting_id
+      WHERE f.category = '별첨' AND f.department = ? AND f.deleted = 0 AND m.hidden = 0 LIMIT 1`).get(id);
+  }
+
+  deleteDepartment(id) {
+    this.db.prepare('DELETE FROM attachment_departments WHERE id = ?').run(id);
+  }
+
+  inferDepartment(filename) {
+    return departmentFromName(filename, this.departments()) ||
+      this.department('기타')?.id || this.departmentByName('기타')?.id || this.addDepartment('기타', '기타');
+  }
+
   attachmentWithName(dateKey, department, name, exceptId) {
     return this.db.prepare(`SELECT f.id FROM files f JOIN meetings m ON m.id = f.meeting_id
       WHERE m.date_key = ? AND m.hidden = 0 AND f.category = '별첨' AND f.department = ?
@@ -373,8 +426,8 @@ export class Store {
         `INSERT INTO files (id, meeting_id, category, department, name, sort_order, rel_path, size, sha256, deleted, created_at, updated_at, content_path, original_path, original_name, original_sha256)
          VALUES (@id, @meeting_id, @category, @department, @name, @sort_order, @rel_path, @size, @sha256, 0, @created_at, @updated_at, @content_path, @original_path, @original_name, @original_sha256)`,
       )
-      .run({ content_path: '', original_path: '', original_name: '', original_sha256: '',
-        department: row.category === '별첨' ? departmentFromName(row.name) : '', ...row });
+      .run({ content_path: '', original_path: '', original_name: '', original_sha256: '', ...row,
+        department: row.category === '별첨' ? row.department || this.inferDepartment(row.name) : '' });
   }
 
   updateFileBytes(id, fields) {

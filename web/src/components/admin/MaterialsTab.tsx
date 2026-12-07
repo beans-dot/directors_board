@@ -11,7 +11,7 @@ import {
   uploadMaterialFile,
 } from '../../api/materials';
 import type { AdminSettings, MeetingFileRecord, MeetingRecord } from '../../api/types';
-import { ATTACHMENT_DEPARTMENTS, attachmentDepartment, attachmentDepartmentLabel } from '../../domain/attachmentDepartments';
+import { attachmentDepartment, meetingAttachmentDepartments } from '../../domain/attachmentDepartments';
 import { dateKeyToFolderDate, formatMeetingLabel, parseDateInput } from '../../domain/folderDate';
 import { materialOrderAtInsertion } from '../../domain/materialOrder';
 import { messageOf, refreshTree } from '../../services/runtime';
@@ -19,6 +19,7 @@ import { useAdmin } from '../../state/admin';
 import { useApp } from '../../state/app';
 import { useTree } from '../../state/tree';
 import { Button } from '../common/Button';
+import { AttachmentDepartmentEditor } from './AttachmentDepartmentEditor';
 
 const BUCKETS = ['본문', '별첨', '규정'] as const;
 const MATERIAL_ACCEPT = '.pdf,.xls,.xlsx';
@@ -105,6 +106,8 @@ export function MaterialsTab() {
     '';
   const attachmentMeeting = dayMeetings.find((meeting) => meeting.id === targetId);
   const attachmentFiles = attachmentMeeting?.files.filter((file) => file.category === '별첨') ?? [];
+  const departments = meetingAttachmentDepartments(settings);
+  const departmentName = (id: string) => departments.find((department) => department.id === id)?.name ?? id;
   const locked = uploadBucket !== null || fileBusy || creating || deleting;
   const confirming = confirmDate !== '' && confirmDate === selected?.dateKey;
   const scheduledHere = settings.meetingDate === selected?.dateKey;
@@ -244,7 +247,7 @@ export function MaterialsTab() {
         }
       }
       if (failure) throw failure;
-      const destination = department ? `별첨 ${attachmentDepartmentLabel(department)} 폴더` : bucket;
+      const destination = department ? `별첨 ${departmentName(department)} 폴더` : bucket;
       useApp.getState().toast(`${completed}개 자료를 ${destination}에 올렸습니다.`);
     })()
       .catch((error: unknown) => {
@@ -271,7 +274,7 @@ export function MaterialsTab() {
     void moveMaterialToDepartment(file.id, destination)
       .then(() => reloadAdmin())
       .then(() => refreshTree('refresh'))
-      .then(() => useApp.getState().toast(`${file.name} 자료를 ${attachmentDepartmentLabel(destination)} 폴더로 옮겼습니다.`))
+      .then(() => useApp.getState().toast(`${file.name} 자료를 ${departmentName(destination)} 폴더로 옮겼습니다.`))
       .catch((error: unknown) => useApp.getState().toast(messageOf(error)))
       .finally(() => setFileBusy(false));
   };
@@ -392,7 +395,7 @@ export function MaterialsTab() {
   };
 
   const uploadPicker = (bucket: string, department?: string) => {
-    const label = department ? attachmentDepartmentLabel(department) : bucket;
+    const label = department ? departmentName(department) : bucket;
     return (
       <label
         className={department ? 'material-department-picker' : `material-drop${dragBucket === bucket ? ' on' : ''}`}
@@ -515,6 +518,7 @@ export function MaterialsTab() {
       <p className="help">
         2026-11-12, 2026.11.12, 26.11.12.처럼 입력하면 26.11.12. 폴더와 본문, 별첨, 규정이 만들어집니다.
       </p>
+      <AttachmentDepartmentEditor departments={departments} disabled={locked} onBusyChange={setFileBusy} />
       {!selected ? (
         <p className="help">만든 폴더가 없으면 위에서 날짜를 입력해 폴더를 만듭니다.</p>
       ) : (
@@ -599,14 +603,15 @@ export function MaterialsTab() {
                   }}
                 >
                   <header><strong>{bucket}</strong><span>{attachmentFiles.length}개</span></header>
-                  {ATTACHMENT_DEPARTMENTS.map((department) => {
+                  {departments.length === 0 && <p className="help">별첨 부서 관리에서 부서를 추가해 주세요.</p>}
+                  {departments.map(({ id: department, name }) => {
                     const files = attachmentMeeting ? filesInBucket(attachmentMeeting, bucket, department) : [];
                     return (
                       <div
                         key={department}
                         className={`material-department${dragBucket === department ? ' drop-on' : ''}`}
                         role="group"
-                        aria-label={attachmentDepartmentLabel(department)}
+                        aria-label={name}
                         {...dropEvents(bucket, department)}
                       >
                         {uploadPicker(bucket, department)}

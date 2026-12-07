@@ -7,7 +7,7 @@ import { openStore, tokenHash } from './db.mjs';
 import { composePdf, contentDisposition, zipPdfs } from './composePdf.mjs';
 import { autoMeetingPlan, nextFixedMeetingDate, todayKey, weekdayKey } from './holiday.mjs';
 import { BUCKETS, defaultDbPath, defaultMaterialsDir, ensureRoot, parseDateKey, parseFolderName, resolveInside } from './materials.mjs';
-import { ATTACHMENT_DEPARTMENTS, departmentFromName } from './fileOrder.mjs';
+import { archiveDepartmentNames, validDepartmentName } from './fileOrder.mjs';
 import { documentMime, isPdfName, isSpreadsheetName, MAX_UPLOAD_BYTES, uploadName, validateUpload } from './documentFormats.mjs';
 
 const SESSION_MS = 8 * 60 * 60 * 1000;
@@ -234,6 +234,7 @@ function originalMetadata(file) {
 
 function treeOf(store) {
   const attachmentNumbers = store.attachmentNumbers();
+  const departments = store.departments();
   const byDate = new Map();
   for (const meeting of store.meetings()) {
     const list = byDate.get(meeting.folder_date) || [];
@@ -248,13 +249,13 @@ function treeOf(store) {
       if (bucket !== '별첨') {
         return members.map((file, index) => ({ ...fileNode(meeting, file), sortOrder: index + 1 }));
       }
-      return ATTACHMENT_DEPARTMENTS.flatMap((department, index) => {
+      return departments.flatMap(({ id: department, name }, index) => {
         const matches = members.filter((file) => file.department === department);
         if (!matches.length) return [];
         matches.sort((a, b) => attachmentNumbers.get(a.id) - attachmentNumbers.get(b.id));
         return [{
           id: `${meeting.folder_date}:${bucket}:${department}`,
-          name: department, kind: 'folder', mimeType: 'application/vnd.google-apps.folder', isPdf: false,
+          name, departmentId: department, kind: 'folder', mimeType: 'application/vnd.google-apps.folder', isPdf: false,
           path: storedPath(meeting.folder_date, bucket, department), sortOrder: index + 1,
           children: matches.map((file) => {
             const number = attachmentNumbers.get(file.id);
@@ -408,6 +409,10 @@ function saveMaterial(root, store, meeting, bucket, department, prepared, expect
       if (expectedFile) {
         const current = store.file(id);
         if (!current || fileVersion(current) !== fileVersion(expectedFile)) fail(409, 'CONFLICT', '업로드 중 다른 화면에서 자료를 변경했습니다. 목록을 새로고침한 뒤 다시 시도해 주세요.');
+      }
+      if (bucket === '별첨') {
+        if (!department) department = store.inferDepartment(prepared.name);
+        else if (!store.department(department)) fail(400, 'INVALID_INPUT', '별첨 자료를 넣을 부서가 없습니다. 목록을 새로고침해 주세요.');
       }
       const rel = reserveMaterialPath(store, meeting, bucket, department, prepared.name, id);
       writeOriginal(root, contentPath, prepared.bytes);
@@ -640,13 +645,13 @@ function* legacyEntries(dir, bucket, department = '') {
     if (entry.isFile() && /\.(pdf|xls|xlsx)$/i.test(entry.name)) {
       yield {
         name: entry.name, full: path.join(dir, entry.name),
-        department: bucket === '별첨' ? department || departmentFromName(entry.name) : '',
+        department,
       };
     }
   }
   if (bucket === '별첨' && !department) {
     for (const entry of entries) {
-      if (entry.isDirectory() && ATTACHMENT_DEPARTMENTS.includes(entry.name)) {
+      if (entry.isDirectory() && !entry.name.startsWith('.')) {
         yield* legacyEntries(path.join(dir, entry.name), bucket, entry.name);
       }
     }
@@ -698,6 +703,15 @@ function importLegacy(store, root) {
           store.insertMeeting({ id, dateKey: parsed.dateKey, folderDate: parsed.folderDate, time: '09:00', title: '', createdAt: stamp, updatedAt: stamp });
         }
         const stat = fs.statSync(file.full);
+        if (bucket === '별첨') {
+          const folder = file.department.normalize('NFC');
+          if (validDepartmentName(folder)) {
+            const existing = store.department(folder) || store.departmentByName(folder);
+            file.department = existing?.id || store.addDepartment(folder === '기타' ? folder : newId('dept_'), folder);
+          } else {
+            file.department = store.inferDepartment(file.name);
+          }
+        }
         const location = bucket === '별첨'
           ? legacyAttachmentLocation(store, parsed, file, sourcePath)
           : { name: file.name, rel: sourcePath };
@@ -976,9 +990,10 @@ async function handle(req, res, root, store) {
       });
       const entries = [];
       const used = new Set();
+      const departmentNames = archiveDepartmentNames(store.departments());
       for (const [index, file] of files.entries()) {
         const composed = await composedFile(root, store, session, file, snapshots[index]);
-        const bucket = materialBucket(file.category, file.department);
+        const bucket = materialBucket(file.category, departmentNames.get(file.department) || '기타');
         let name = `${bucket}/${file.name}`;
         for (let suffix = 2; used.has(name); suffix++) name = `${bucket}/${suffix}_${file.name}`;
         used.add(name);
@@ -1023,6 +1038,7 @@ async function handle(req, res, root, store) {
             mailFromName: '',
             mailFromAlias: '',
             officers,
+            attachmentDepartments: store.departments(),
             meetingDate: store.setting('meetingDate', ''),
             meetingTime: store.setting('meetingTime', ''),
             meetingAuto: store.setting('meetingAuto') === '1',
@@ -1052,6 +1068,37 @@ async function handle(req, res, root, store) {
           })),
         },
       });
+      return;
+    }
+    const departmentRoute = pathname.match(/^\/admin\/departments(?:\/([^/]+))?$/);
+    if (departmentRoute && (departmentRoute[1] ? ['PATCH', 'DELETE'].includes(req.method) : req.method === 'POST')) {
+      requireAdmin(store, req);
+      let id;
+      if (departmentRoute[1]) {
+        try { id = decodeURIComponent(departmentRoute[1]); }
+        catch { fail(400, 'INVALID_INPUT', '부서를 확인해 주세요.'); }
+      }
+      let name;
+      if (req.method !== 'DELETE') {
+        const body = JSON.parse((await readBody(req, 8192)).toString('utf8') || '{}');
+        name = typeof body?.name === 'string' ? body.name.trim().normalize('NFC') : '';
+        if (!validDepartmentName(name)) fail(400, 'INVALID_INPUT', '부서명은 폴더에 사용할 수 있는 이름으로 1~60자까지 입력해 주세요.');
+      }
+      const attachmentDepartments = store.tx(() => {
+        if (id && !store.department(id)) fail(404, 'NOT_FOUND', '부서를 찾을 수 없습니다. 목록을 새로고침해 주세요.');
+        if (req.method === 'DELETE') {
+          if (store.departmentHasFiles(id)) fail(409, 'CONFLICT', '별첨 자료가 있는 부서는 삭제할 수 없습니다. 자료를 다른 부서로 옮긴 뒤 다시 시도해 주세요.');
+          store.deleteDepartment(id);
+        } else {
+          const duplicate = store.departmentByName(name);
+          if (duplicate && duplicate.id !== id) fail(409, 'CONFLICT', '이미 사용 중인 부서명입니다.');
+          if (id) store.renameDepartment(id, name);
+          else store.addDepartment(newId('dept_'), name);
+        }
+        store.putSetting('treeRefreshAt', nowIso());
+        return store.departments();
+      });
+      sendJson(res, 200, { ok: true, data: { attachmentDepartments } });
       return;
     }
     if (req.method === 'PUT' && pathname === '/admin/officers') {
@@ -1150,10 +1197,9 @@ async function handle(req, res, root, store) {
       if (req.headers['x-department'] !== undefined) {
         try { department = decodeURIComponent(req.headers['x-department']); }
         catch { fail(400, 'INVALID_INPUT', '별첨 자료를 넣을 처를 확인해 주세요.'); }
-        if (bucket !== '별첨' || !ATTACHMENT_DEPARTMENTS.includes(department)) fail(400, 'INVALID_INPUT', '별첨 자료를 넣을 처를 확인해 주세요.');
+        if (bucket !== '별첨' || !store.department(department)) fail(400, 'INVALID_INPUT', '별첨 자료를 넣을 부서를 확인해 주세요.');
       }
       const prepared = await prepareMaterial(req);
-      if (bucket === '별첨' && !department) department = departmentFromName(prepared.name);
       const saved = saveMaterial(root, store, meeting, bucket, department, prepared);
       sendJson(res, 200, { ok: true, data: saved });
       return;
@@ -1174,8 +1220,8 @@ async function handle(req, res, root, store) {
     if (req.method === 'POST' && departmentMatch) {
       requireAdmin(store, req);
       const body = JSON.parse((await readBody(req, 8192)).toString('utf8') || '{}');
-      if (!ATTACHMENT_DEPARTMENTS.includes(body.department)) fail(400, 'INVALID_INPUT', '이동할 처를 확인해 주세요.');
       store.tx(() => {
+        if (typeof body?.department !== 'string' || !store.department(body.department)) fail(400, 'INVALID_INPUT', '이동할 부서를 확인해 주세요.');
         const file = store.file(departmentMatch[1]);
         const meeting = file && store.meeting(file.meeting_id);
         if (!file || file.deleted || !meeting || meeting.hidden) fail(404, 'NOT_FOUND', '자료를 찾을 수 없습니다.');

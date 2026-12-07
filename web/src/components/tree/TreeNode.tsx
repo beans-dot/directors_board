@@ -1,5 +1,5 @@
 import type { DriveNode } from '../../api/types';
-import { attachmentDepartmentLabel, isAttachmentDepartment } from '../../domain/attachmentDepartments';
+import { attachmentFolderName, shortDepartmentName } from '../../domain/attachmentDepartments';
 import { showFileChangeAlert } from '../../domain/changeNotice';
 import { countActiveByFile } from '../../db/annotations';
 import { openMaterial } from '../../services/runtime';
@@ -36,18 +36,20 @@ export function TreeNode({ node, depth }: { node: DriveNode; depth: number }) {
   const rowStyle = { '--depth': depth } as CSSProperties;
 
   if (node.kind === 'folder') {
-    const departmentFolder = node.path.split('/').at(-2) === '별첨' && isAttachmentDepartment(node.name);
+    const departmentName = attachmentFolderName(node);
     const folderButton = (
       <button
-        className={departmentFolder ? 'tree-item tree-department' : 'tree-item'}
+        className={departmentName ? 'tree-item tree-department' : 'tree-item'}
         type="button"
+        title={departmentName}
+        aria-label={departmentName}
         style={rowStyle}
         aria-expanded={expanded}
         onClick={() => useTree.getState().toggle(node.id)}
       >
         <Twist open={expanded} />
         {depth > 0 && <FolderMark />}
-        <span className="tree-label">{departmentFolder ? attachmentDepartmentLabel(node.name) : node.name}</span>
+        <span className="tree-label">{departmentName ? shortDepartmentName(departmentName) : node.name}</span>
         {isNew && !seen && (
           <span className="tree-meta">
             <Badge>새 자료</Badge>

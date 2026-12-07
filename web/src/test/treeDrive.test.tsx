@@ -62,11 +62,28 @@ describe('date folder drive shortcut', () => {
     fireEvent.click(screen.getByRole('button', { name: '별첨' }));
     expect(screen.queryByRole('button', { name: '1. 예산.xlsx' })).toBeNull();
     const planning = screen.getByRole('button', { name: '기획처' });
+    expect(planning.textContent).toBe('기획');
     expect(planning.classList.contains('tree-department')).toBe(true);
     expect(screen.getByRole('button', { name: '별첨' }).classList.contains('tree-department')).toBe(false);
     fireEvent.click(planning);
     fireEvent.click(screen.getByRole('button', { name: '1. 예산.xlsx' }));
     expect(openMaterial).toHaveBeenCalledWith(file);
+  });
+
+  it('shows two characters while keeping custom departments with the same prefix independently accessible', () => {
+    const offices = ['국제교육센터', '국제교류처', '총'].map((name, index) => ({
+      ...child, name, departmentId: `d${index}`, id: `office-${index}`, path: `${child.path}/d${index}`,
+    }));
+    useTree.setState({ expanded: { [child.id]: true } });
+    render(<TreeNode node={{ ...child, children: offices }} depth={1} />);
+    for (const office of offices) {
+      const button = screen.getByRole('button', { name: office.name });
+      expect(button.textContent).toBe(office.name.slice(0, 2));
+      expect(button.title).toBe(office.name);
+    }
+    fireEvent.click(screen.getByRole('button', { name: '국제교류처' }));
+    expect(screen.getByRole('button', { name: '국제교류처' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', { name: '국제교육센터' }).getAttribute('aria-expanded')).toBe('false');
   });
 
   it('hides unsupported HWP files even when passed directly to a tree row', () => {

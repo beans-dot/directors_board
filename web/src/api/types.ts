@@ -22,6 +22,7 @@ export interface DriveNode {
   size?: number;
   sortOrder?: number;
   attachmentNumber?: number;
+  departmentId?: string;
   originalName?: string;
   originalExtension?: string;
   path: string;
@@ -197,6 +198,7 @@ export interface PublicConfig {
 }
 
 export interface AdminSettings {
+  attachmentDepartments?: AttachmentDepartment[];
   rootFolderSet: boolean;
   rootFolderName: string;
   resultFolderSet?: boolean;
@@ -219,6 +221,11 @@ export interface AdminSettings {
   meetings?: MeetingRecord[];
   changeNotices?: ChangeNotice[];
   usageTips?: string[];
+}
+
+export interface AttachmentDepartment {
+  id: string;
+  name: string;
 }
 
 export interface MeetingFileRecord {

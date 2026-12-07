@@ -2061,6 +2061,43 @@ table.data th {
   max-width: 320px;
   margin: 0;
 }
+.department-editor {
+  margin: 12px 0;
+}
+.department-editor summary {
+  width: fit-content;
+  font-weight: 600;
+  cursor: pointer;
+}
+.department-editor-list {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.department-editor-row {
+  display: flex;
+  max-width: 30rem;
+  align-items: flex-end;
+  gap: 6px;
+}
+.department-editor-row .field,
+.department-editor-row > span {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.department-editor-row > span {
+  align-self: center;
+  overflow-wrap: anywhere;
+}
+.department-editor-row .btn {
+  flex-shrink: 0;
+}
+.department-editor [role="alert"] {
+  color: var(--danger);
+}
 .auto-plan {
   display: flex;
   flex-wrap: wrap;
@@ -2139,6 +2176,7 @@ table.data th {
   border-radius: inherit;
   font-size: 14px;
   font-weight: 600;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 .material-department-picker:hover {
