@@ -12,7 +12,7 @@ vi.mock('../services/runtime', () => ({
   messageOf: (error: Error) => error.message,
 }));
 
-const officer = { id: 'user_kim1111', position: '기획처장', name: '김민수', email: '', employeeNo: '' };
+const officer = { id: 'user_kim1111', position: '기획처장', name: '김민수' };
 
 describe('click login', () => {
   beforeEach(() => {

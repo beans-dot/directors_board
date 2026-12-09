@@ -586,14 +586,8 @@ function adminVersion(store) {
   return Number.isFinite(value) && value > 0 ? value : 1;
 }
 
-function employeeNoOk(value) {
-  return /^[A-Za-z0-9]{4,20}$/.test(String(value || ''));
-}
-
 function saveOfficers(store, rows) {
   if (!Array.isArray(rows) || rows.length > 30) fail(400, 'INVALID_INPUT', '보직자는 30명까지 등록할 수 있습니다.');
-  const seenMail = new Set();
-  const seenNo = new Set();
   const stamp = nowIso();
   const ids = [];
   store.tx(() => {
@@ -601,31 +595,14 @@ function saveOfficers(store, rows) {
       const id = String(raw.id || '');
       const position = String(raw.position || '').trim();
       const name = String(raw.name || '').trim();
-      const email = String(raw.email || '').trim().toLowerCase();
-      const employeeNo = String(raw.employeeNo || '').trim();
       if (!ID_RE.test(id)) fail(400, 'INVALID_INPUT', '보직자 번호가 올바르지 않습니다.');
       if (!position || position.length > 40 || name.length > 40) fail(400, 'INVALID_INPUT', '직위와 이름을 확인해 주세요.');
-      if (employeeNo && !employeeNoOk(employeeNo)) fail(400, 'INVALID_INPUT', '사번은 4자 이상 20자 이하의 영문과 숫자입니다.');
-      if (email && !/^[^\s@]+@yeonsung\.ac\.kr$/.test(email)) fail(400, 'INVALID_INPUT', '연성대학교 메일(@yeonsung.ac.kr)만 등록할 수 있습니다.');
-      if (email && seenMail.has(email)) fail(400, 'INVALID_INPUT', '같은 메일 주소가 두 번 있습니다.');
-      if (employeeNo && seenNo.has(employeeNo)) fail(400, 'INVALID_INPUT', '같은 사번이 두 번 있습니다.');
-      if (email) seenMail.add(email);
-      if (employeeNo) seenNo.add(employeeNo);
-      const existing = store.officer(id);
       store.saveOfficer({
         id,
         position,
         name,
-        email,
-        employee_no: employeeNo,
-        // Retain legacy columns for existing databases and deployment rollback only.
-        password_hash: existing?.password_hash || '',
-        must_change: 0,
-        session_version: existing?.session_version || 1,
-        active: 1,
         sort_order: ids.length + 1,
-        created_at: existing?.created_at || stamp,
-        updated_at: stamp,
+        stamp,
       });
       ids.push(id);
     }
@@ -1029,14 +1006,7 @@ async function handle(req, res, root, store) {
       // Current clients load login history only when the administrator opens that tab.
       const includeAccess = url.searchParams.get('includeAccess') !== '0';
       if (includeAccess) store.pruneExpiredAccess();
-      const officers = store.officersAdmin().map((row) => ({
-        id: row.id,
-        position: row.position,
-        name: row.name,
-        email: row.email,
-        employeeNo: row.employee_no,
-        active: row.active === 1,
-      }));
+      const officers = store.officersAdmin().map((row) => ({ ...row, active: true }));
       sendJson(res, 200, {
         ok: true,
         data: {
@@ -1142,7 +1112,7 @@ async function handle(req, res, root, store) {
       requireAdmin(store, req);
       const body = JSON.parse((await readBody(req, 200_000)).toString('utf8') || '{}');
       saveOfficers(store, body.officers);
-      sendJson(res, 200, { ok: true, data: { officers: store.officersAdmin().filter((row) => row.active === 1).map(publicOfficer) } });
+      sendJson(res, 200, { ok: true, data: { officers: store.officersAdmin() } });
       return;
     }
     if (req.method === 'POST' && pathname === '/admin/meetings') {
@@ -1400,16 +1370,6 @@ async function handle(req, res, root, store) {
     const status = error.status || 500;
     sendJson(res, status, { ok: false, error: { code: error.code || 'INTERNAL', message: status === 500 ? '서버 오류' : error.message || '서버 오류' } });
   }
-}
-
-function publicOfficer(row) {
-  return {
-    id: row.id,
-    position: row.position,
-    name: row.name,
-    email: row.email,
-    employeeNo: row.employee_no,
-  };
 }
 
 export function startServer() {

@@ -1097,37 +1097,18 @@ describe('officers', () => {
     id: 'a1000001-0000-4000-8000-000000000001',
     position: '총장',
     name: '김연성',
-    email: 'kim@yeonsung.ac.kr',
-    employeeNo: '20240001',
   };
 
-  it('lets a person sign in only when position, name, and employee number are set', () => {
+  it('lets a person sign in with a position and a name', () => {
     expect(officerCanLogin(row)).toBe(true);
     expect(officerCanLogin({ ...row, name: ' ' })).toBe(false);
-    expect(officerCanLogin({ ...row, employeeNo: '' })).toBe(true);
-    expect(isAllowedRecipient(row.email)).toBe(true);
-    expect(prepareOfficerList([{ ...row, email: 'kim@gmail.com' }])).toEqual({
-      error: '연성대학교 메일(@yeonsung.ac.kr)만 등록할 수 있습니다.',
-    });
+    expect(officerCanLogin({ ...row, position: ' ' })).toBe(false);
   });
 
-  it('keeps drafts without a mail and rejects a duplicate campus mail', () => {
-    const prepared = prepareOfficerList([
-      row,
-      {
-        id: 'a1000002-0000-4000-8000-000000000002',
-        position: '기획처장',
-        name: '',
-        email: '',
-        employeeNo: '',
-      },
-    ]);
-    expect('officers' in prepared && prepared.officers[1]?.email).toBe('');
-    const duplicate = prepareOfficerList([
-      row,
-      { ...row, id: 'a1000003-0000-4000-8000-000000000003', position: '교무처장' },
-    ]);
-    expect(duplicate).toEqual({ error: '같은 메일 주소가 두 번 있습니다.' });
+  it('saves drafts and omits retired fields from older officer records', () => {
+    const draft = { id: 'a1000002-0000-4000-8000-000000000002', position: '기획처장', name: '' };
+    const legacy = { ...row, email: 'legacy@example.org', employeeNo: '1' };
+    expect(prepareOfficerList([legacy, draft])).toEqual({ officers: [row, draft] });
   });
 
   it('moves an officer to the dropped position', () => {

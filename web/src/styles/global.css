@@ -544,7 +544,7 @@ select:focus-visible {
 }
 .officer-row {
   display: grid;
-  grid-template-columns: 28px 1fr 1fr 0.8fr 1fr auto;
+  grid-template-columns: 28px repeat(2, minmax(0, 1fr)) auto;
   gap: 8px;
   align-items: end;
   margin-bottom: 8px;
@@ -577,7 +577,7 @@ select:focus-visible {
   align-items: center;
   margin: 6px 0;
 }
-@media (max-width: 800px) {
+@media (max-width: 480px) {
   .officer-row {
     grid-template-columns: 1fr;
   }

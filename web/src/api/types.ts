@@ -6,8 +6,6 @@ export interface Officer {
   id: string;
   position: string;
   name: string;
-  email: string;
-  employeeNo?: string;
   ready?: boolean;
 }
 

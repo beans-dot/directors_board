@@ -18,16 +18,12 @@ const kim: Officer = {
   id: 'user_order_kim',
   position: '기획처장',
   name: '김민수',
-  email: 'kim.order@yeonsung.ac.kr',
-  employeeNo: '20241111',
 };
 
 const lee: Officer = {
   id: 'user_order_lee',
   position: '교무처장',
   name: '이서연',
-  email: 'lee.order@yeonsung.ac.kr',
-  employeeNo: '20242222',
 };
 
 describe('officer order', () => {
@@ -57,6 +53,9 @@ describe('officer order', () => {
 
   it('drops an officer into a new place and saves that order', async () => {
     render(<OfficersTab />);
+    expect(screen.getAllByRole('textbox')).toHaveLength(4);
+    expect(screen.queryByLabelText('사번')).toBeNull();
+    expect(screen.queryByLabelText('이메일')).toBeNull();
     expect(screen.queryByText('로그인 잠금')).toBeNull();
     expect(screen.queryByRole('button', { name: '비밀번호 초기화' })).toBeNull();
     const leeGrip = screen.getByRole('button', { name: '교무처장 이서연 순서 바꾸기' });
@@ -69,8 +68,7 @@ describe('officer order', () => {
     fireEvent.click(screen.getByRole('button', { name: '저장' }));
     await waitFor(() =>
       expect(saveOfficers).toHaveBeenCalledWith([
-        expect.objectContaining({ id: 'user_order_lee' }),
-        expect.objectContaining({ id: 'user_order_kim' }),
+        lee, kim,
       ]),
     );
   });

@@ -71,16 +71,16 @@ describe('account memos and downloads', () => {
 
       const officerBody = {
         officers: [
-          { id: 'user_aaaa1111', position: '기획처장', name: '김민수', email: 'kim@yeonsung.ac.kr', employeeNo: '20240001' },
-          { id: 'user_bbbb2222', position: '교무처장', name: '이서연', email: 'lee@yeonsung.ac.kr', employeeNo: '20240002' },
+          { id: 'user_aaaa1111', position: '기획처장', name: '김민수' },
+          { id: 'user_bbbb2222', position: '교무처장', name: '이서연' },
         ],
       };
       const saved = await json(port, 'PUT', '/admin/officers', officerBody, admin);
       assert.equal(saved.status, 200);
-      assert.equal(saved.payload.data.officers.some((row) => row.employeeNo === '20240001'), true);
+      assert.deepEqual(saved.payload.data.officers, officerBody.officers);
 
       const roster = await json(port, 'GET', '/roster');
-      assert.equal(JSON.stringify(roster.payload).includes('20240001'), false);
+      assert.deepEqual(roster.payload.data.officers, officerBody.officers);
 
       const userUpload = await json(port, 'POST', '/admin/meetings', { dateKey: '2026-11-12', time: '10:00' });
       assert.equal(userUpload.status, 401);
@@ -149,6 +149,14 @@ describe('account memos and downloads', () => {
       assert.equal(edited.payload.data.annotation.content, '수정한 메모');
       const clash = await json(port, 'PUT', '/memos', { annotation: { ...memo, content: '다른 내용', version: 1 } }, cookieA2);
       assert.equal(clash.status, 409);
+      server.store.db.prepare('UPDATE officers SET email = ?, employee_no = ? WHERE id = ?')
+        .run('legacy@yeonsung.ac.kr', '20240001', officerBody.officers[0].id);
+      const changedPosition = { ...officerBody.officers[0], position: '기획조정처장' };
+      assert.equal((await json(port, 'PUT', '/admin/officers', { officers: [changedPosition, officerBody.officers[1]] }, admin)).status, 200);
+      const sameSession = await json(port, 'GET', '/session', null, cookieA2);
+      assert.equal(sameSession.payload.data.position, changedPosition.position);
+      const sameMemo = await json(port, 'GET', `/memos?fileId=${fileId}`, null, cookieA2);
+      assert.equal(sameMemo.payload.data.annotations[0].content, '수정한 메모');
 
       const loginB = await json(port, 'POST', '/login', { officerId: 'user_bbbb2222' });
       const cookieB2 = cookieOf(loginB.cookie);
@@ -315,13 +323,19 @@ describe('account memos and downloads', () => {
     try {
       const admin = await becomeAdmin(port);
       const officers = [
-        { id: 'user_order_kim', position: '기획처장', name: '김민수', email: 'kim.order@yeonsung.ac.kr', employeeNo: '20241111' },
-        { id: 'user_order_lee', position: '교무처장', name: '이서연', email: 'lee.order@yeonsung.ac.kr' },
+        { id: 'user_order_kim', position: '기획처장', name: '김민수' },
+        { id: 'user_order_lee', position: '교무처장', name: '이서연' },
       ];
-      const saved = await json(port, 'PUT', '/admin/officers', { officers }, admin);
+      const oldClientRows = officers.map((row) => ({ ...row, email: 'unused@example.org', employeeNo: '1' }));
+      const saved = await json(port, 'PUT', '/admin/officers', { officers: oldClientRows }, admin);
       assert.equal(saved.status, 200);
-      const noEmployeeNo = await json(port, 'POST', '/login', { officerId: 'user_order_lee' });
-      assert.equal(noEmployeeNo.status, 200);
+      assert.deepEqual(saved.payload.data.officers, officers);
+      const legacyFields = server.store.db.prepare('SELECT email, employee_no FROM officers WHERE id = ?');
+      assert.deepEqual({ ...legacyFields.get(officers[0].id) }, { email: '', employee_no: '' });
+      server.store.db.prepare('UPDATE officers SET email = ?, employee_no = ? WHERE id = ?')
+        .run('old@yeonsung.ac.kr', '20240001', officers[0].id);
+      const login = await json(port, 'POST', '/login', { officerId: 'user_order_lee' });
+      assert.equal(login.status, 200);
       const first = await json(port, 'GET', '/roster');
       assert.deepEqual(first.payload.data.officers.map((row) => row.id), ['user_order_kim', 'user_order_lee']);
       const reversed = await json(port, 'PUT', '/admin/officers', { officers: [officers[1], officers[0]] }, admin);
@@ -329,8 +343,10 @@ describe('account memos and downloads', () => {
       const second = await json(port, 'GET', '/roster');
       assert.deepEqual(second.payload.data.officers.map((row) => row.id), ['user_order_lee', 'user_order_kim']);
       const home = await json(port, 'GET', '/admin/home', null, admin);
-      assert.deepEqual(home.payload.data.settings.officers.map((row) => row.id), ['user_order_lee', 'user_order_kim']);
-      const cookie = cookieOf(noEmployeeNo.cookie);
+      assert.deepEqual(home.payload.data.settings.officers, [officers[1], officers[0]].map((row) => ({ ...row, active: true })));
+      assert.deepEqual({ ...legacyFields.get(officers[0].id) }, { email: 'old@yeonsung.ac.kr', employee_no: '20240001' });
+      const cookie = cookieOf(login.cookie);
+      assert.equal((await json(port, 'GET', '/session', null, cookie)).status, 200);
       await json(port, 'POST', '/logout', null, cookie);
       assert.equal((await json(port, 'GET', '/boot', null, cookie)).status, 401);
       await json(port, 'PUT', '/admin/officers', { officers: [officers[0]] }, admin);

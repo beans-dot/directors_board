@@ -60,7 +60,7 @@ export function OfficersTab() {
 
   return (
     <div>
-      <p className="help">직위와 이름을 등록하면 로그인 화면에서 바로 선택할 수 있습니다. 사번과 이메일은 선택 사항입니다. 줄을 끌어 놓으면 로그인 화면의 순서가 됩니다. 저장해야 반영됩니다.</p>
+      <p className="help">직위와 이름을 입력하고 저장하면 로그인 화면에 표시됩니다. 왼쪽 손잡이를 끌어 순서를 바꿀 수 있습니다.</p>
       {rows.map((row) => (
         <div
           className={draggingId === row.id ? 'officer-row dragging' : 'officer-row'}
@@ -100,23 +100,6 @@ export function OfficersTab() {
             이름
             <input value={row.name} onChange={(event) => update(row.id, { name: event.target.value })} />
           </label>
-          <label className="field">
-            사번
-            <input
-              value={row.employeeNo || ''}
-              placeholder="선택"
-              autoComplete="off"
-              onChange={(event) => update(row.id, { employeeNo: event.target.value })}
-            />
-          </label>
-          <label className="field">
-            이메일
-            <input
-              value={row.email}
-              placeholder="선택"
-              onChange={(event) => update(row.id, { email: event.target.value })}
-            />
-          </label>
           <button className="btn btn-line" type="button" onClick={() => setRows((current) => current.filter((item) => item.id !== row.id))}>
             삭제
           </button>
@@ -129,7 +112,7 @@ export function OfficersTab() {
           variant="line"
           type="button"
           onClick={() =>
-            setRows((current) => [...current, { id: crypto.randomUUID(), position: '', name: '', email: '', employeeNo: '' }])
+            setRows((current) => [...current, { id: crypto.randomUUID(), position: '', name: '' }])
           }
         >
           보직자 추가

@@ -347,9 +347,8 @@ export async function syncStoredOfficer(profile: Profile | null, officers: Offic
   if (!officer || !officerCanLogin(officer)) return profile;
   const name = officer.name.trim();
   const position = officer.position.trim();
-  const email = (officer.email || '').trim();
-  if (profile.name === name && profile.position === position && (profile.savedEmail || '') === email) return profile;
-  const next = { ...profile, name, position, savedEmail: email };
+  if (profile.name === name && profile.position === position) return profile;
+  const next = { ...profile, name, position };
   await saveProfile(next);
   return next;
 }

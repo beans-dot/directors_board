@@ -261,7 +261,7 @@ export class Store {
   }
 
   officer(id) {
-    return this.db.prepare('SELECT * FROM officers WHERE id = ?').get(id) || null;
+    return this.db.prepare('SELECT id, position, name, active, session_version FROM officers WHERE id = ?').get(id) || null;
   }
 
   roster() {
@@ -272,24 +272,20 @@ export class Store {
 
   officersAdmin() {
     return this.db
-      .prepare('SELECT id, position, name, email, employee_no, must_change, active FROM officers WHERE active = 1 ORDER BY sort_order, position, name')
+      .prepare('SELECT id, position, name FROM officers WHERE active = 1 ORDER BY sort_order, position, name')
       .all();
   }
 
   saveOfficer(row) {
     this.db
       .prepare(
-        `INSERT INTO officers (id, position, name, email, employee_no, password_hash, must_change, session_version, active, sort_order, created_at, updated_at)
-         VALUES (@id, @position, @name, @email, @employee_no, @password_hash, @must_change, @session_version, @active, @sort_order, @created_at, @updated_at)
+        `INSERT INTO officers (id, position, name, employee_no, password_hash, must_change, sort_order, created_at, updated_at)
+         VALUES (@id, @position, @name, '', '', 0, @sort_order, @stamp, @stamp)
          ON CONFLICT(id) DO UPDATE SET
            position = excluded.position,
            name = excluded.name,
-           email = excluded.email,
-           employee_no = excluded.employee_no,
-           password_hash = excluded.password_hash,
-           must_change = excluded.must_change,
-           session_version = excluded.session_version,
-           active = excluded.active,
+           must_change = 0,
+           active = 1,
            sort_order = excluded.sort_order,
            updated_at = excluded.updated_at`,
       )
