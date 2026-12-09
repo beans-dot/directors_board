@@ -1,10 +1,8 @@
 import { create } from 'zustand';
-import type { AccessRow, AdminSettings, DeviceRow, SendLogRow } from '../api/types';
+import type { AdminSettings, SendLogRow } from '../api/types';
 
 interface AdminState {
   tab: 'meeting' | 'materials' | 'access' | 'send' | 'officers' | 'tips';
-  devices: DeviceRow[];
-  access: AccessRow[];
   sends: SendLogRow[];
   settings: AdminSettings | null;
   loading: boolean;
@@ -13,8 +11,6 @@ interface AdminState {
 
 export const useAdmin = create<AdminState>((set) => ({
   tab: 'materials',
-  devices: [],
-  access: [],
   sends: [],
   settings: null,
   loading: false,

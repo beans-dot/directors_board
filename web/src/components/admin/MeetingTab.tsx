@@ -126,9 +126,7 @@ export function MeetingTab() {
         armMeetingRefresh();
       }
       const home = await loadAdminHome();
-      useAdmin
-        .getState()
-        .patch({ settings: home.settings, devices: home.devices, access: home.access });
+      useAdmin.getState().patch({ settings: home.settings });
       await refreshTree('refresh');
       useApp
         .getState()
@@ -232,9 +230,7 @@ export function MeetingTab() {
 
   const reloadAdmin = async () => {
     const home = await loadAdminHome();
-    useAdmin
-      .getState()
-      .patch({ settings: home.settings, devices: home.devices, access: home.access });
+    useAdmin.getState().patch({ settings: home.settings });
   };
   return (
     <div className="meeting-layout">

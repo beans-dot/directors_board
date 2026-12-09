@@ -14,7 +14,7 @@ import { useViewer } from '../state/viewer';
 
 vi.mock('../api/materials', async () => ({
   ...(await vi.importActual<typeof import('../api/materials')>('../api/materials')),
-  downloadServerFile: vi.fn(), listServerMemos: vi.fn(), materialFile: vi.fn(), putServerMemo: vi.fn(), logAccess: vi.fn(),
+  downloadServerFile: vi.fn(), listServerMemos: vi.fn(), materialFile: vi.fn(), putServerMemo: vi.fn(),
 }));
 vi.mock('../services/pdf', () => ({ openPdfDocument: vi.fn() }));
 

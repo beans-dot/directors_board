@@ -834,7 +834,7 @@ async function handle(req, res, root, store) {
         role: 'user',
         sessionVersion: officer.session_version,
       });
-      store.log({ userId: officer.id, name: officer.name, position: officer.position, action: '로그인', target: '', at: nowIso() });
+      store.recordLogin(officer.id, officer.name, officer.position);
       sendJson(res, 200, {
         ok: true,
         data: { userId: officer.id, name: officer.name, position: officer.position, role: 'user' },
@@ -848,7 +848,7 @@ async function handle(req, res, root, store) {
         role: 'admin',
         sessionVersion: adminVersion(store),
       });
-      store.log({ userId: 'admin', name: '관리자', position: '기획처', action: 'admin로그인', target: '', at: nowIso() });
+      store.recordLogin('admin', '관리자', '기획처');
       sendJson(res, 200, {
         ok: true,
         data: { userId: 'admin', name: '관리자', position: '기획처', role: 'admin' },
@@ -893,7 +893,7 @@ async function handle(req, res, root, store) {
       return;
     }
     if (req.method === 'GET' && (pathname === '/file' || pathname === '/meta')) {
-      const session = sessionReady();
+      sessionReady();
       const file = store.file(url.searchParams.get('id'));
       if (!file || file.deleted) fail(404, 'NOT_FOUND', '파일을 찾을 수 없습니다.');
       const stored = readOriginal(root, file.content_path || file.rel_path);
@@ -902,7 +902,6 @@ async function handle(req, res, root, store) {
         sendJson(res, 200, { ok: true, data: { fileId: file.id, name: file.name, modifiedTime: file.updated_at, md5Checksum: file.sha256, size: file.size, ...originalMetadata(file) } });
         return;
       }
-      store.log({ userId: session.userId, name: session.name, position: session.position, action: '열람', target: file.name, at: nowIso() });
       res.writeHead(200, {
         'Content-Type': documentMime(file.name),
         'Cache-Control': 'no-store',
@@ -1010,15 +1009,26 @@ async function handle(req, res, root, store) {
       return;
     }
     if (req.method === 'POST' && pathname === '/log') {
-      const session = sessionReady();
-      const body = JSON.parse((await readBody(req, 8192)).toString('utf8') || '{}');
-      store.log({ userId: session.userId, name: session.name, position: session.position, action: String(body.action || '').slice(0, 40), target: String(body.target || '').slice(0, 180), at: nowIso() });
+      // Older clients still send view events. Accept them without storing document activity.
+      sessionReady();
+      await readBody(req, 8192);
       sendJson(res, 200, { ok: true, data: { ok: true } });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/admin/access') {
+      requireAdmin(store, req);
+      const beforeId = Number(url.searchParams.get('beforeId') ?? Number.MAX_SAFE_INTEGER);
+      if (!Number.isSafeInteger(beforeId) || beforeId <= 0) fail(400, 'INVALID_INPUT', '접속 기록 위치를 확인해 주세요.');
+      sendJson(res, 200, { ok: true, data: store.loginHistory(beforeId) });
       return;
     }
 
     if (req.method === 'GET' && pathname === '/admin/home') {
       requireAdmin(store, req);
+      // Current clients load login history only when the administrator opens that tab.
+      const includeAccess = url.searchParams.get('includeAccess') !== '0';
+      if (includeAccess) store.pruneExpiredAccess();
       const officers = store.officersAdmin().map((row) => ({
         id: row.id,
         position: row.position,
@@ -1049,7 +1059,7 @@ async function handle(req, res, root, store) {
             changeNotices: fileChangeNotices(store),
             usageTips: publicConfig(store).usageTips,
           },
-          devices: store.deviceRows().map((row) => ({
+          devices: includeAccess ? store.deviceRows().map((row) => ({
             deviceId: row.deviceId,
             name: row.name,
             position: row.position,
@@ -1057,15 +1067,15 @@ async function handle(req, res, root, store) {
             lastSeen: row.lastSeen,
             browser: row.browser,
             admin: row.admin,
-          })),
-          access: store.recentLogs().map((row) => ({
+          })) : [],
+          access: includeAccess ? store.recentLogs().map((row) => ({
             deviceId: row.user_id,
             name: row.name,
             folderDate: '',
             action: row.action,
             target: row.target,
             at: row.at,
-          })),
+          })) : [],
         },
       });
       return;
@@ -1424,6 +1434,7 @@ export function startServer() {
   const port = Number(process.env.PORT || 8787);
   const timer = setInterval(() => {
     try {
+      server.store.pruneExpiredAccess();
       runAuto(server.store, root);
     } catch {
       /* 다음 분에 다시 시도한다. */

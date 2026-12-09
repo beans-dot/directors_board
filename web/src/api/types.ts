@@ -266,6 +266,12 @@ export interface AccessRow {
   at: string;
 }
 
+export interface LoginHistoryPage {
+  entries: { id: number; name: string; position: string; at: string }[];
+  todayCount: number;
+  nextBeforeId: number | null;
+}
+
 export interface SendLogRow {
   deviceId: string;
   name: string;

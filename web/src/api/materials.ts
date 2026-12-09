@@ -4,6 +4,7 @@ import type {
   ChangeNotice,
   DateFolder,
   FilePayload,
+  LoginHistoryPage,
   MeetingFolderRef,
   Officer,
   PublicConfig,
@@ -393,7 +394,13 @@ export async function loadAdminHome(): Promise<{
   devices: import('./types').DeviceRow[];
   access: import('./types').AccessRow[];
 }> {
-  const response = await fetch(`${BASE}/admin/home`, { credentials: 'include' });
+  const response = await fetch(`${BASE}/admin/home?includeAccess=0`, { credentials: 'include' });
+  return readJson(response);
+}
+
+export async function loadLoginHistory(beforeId: number | null, signal: AbortSignal): Promise<LoginHistoryPage> {
+  const query = beforeId === null ? '' : `?beforeId=${beforeId}`;
+  const response = await fetch(`${BASE}/admin/access${query}`, { credentials: 'include', signal });
   return readJson(response);
 }
 
@@ -619,19 +626,6 @@ export async function downloadMeetingZip(meetingId: string, fallbackName: string
     await response.blob(),
     filenameFromDisposition(response.headers.get('Content-Disposition'), fallbackName),
   );
-}
-
-export async function logAccess(action: string, target = ''): Promise<void> {
-  try {
-    await fetch(`${BASE}/log`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: requestHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ action, target }),
-    });
-  } catch {
-    /* 열람 기록 실패는 자료 열람을 막지 않는다. */
-  }
 }
 
 export async function openMaterialSession(): Promise<void> {

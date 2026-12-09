@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_DEPARTMENTS, departmentFromName, validDepartmentName } from './fileOrder.mjs';
+import { todayKey } from './holiday.mjs';
 
 // Password/lock columns and table remain inert for compatibility with existing DBs
 // and deployment rollback. Login only uses the selected account and session.
@@ -88,6 +89,7 @@ CREATE TABLE IF NOT EXISTS access_log (
   target TEXT NOT NULL DEFAULT '',
   at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS access_log_at ON access_log(at);
 CREATE TABLE IF NOT EXISTS login_attempts (
   key TEXT PRIMARY KEY,
   fails INTEGER NOT NULL,
@@ -169,6 +171,8 @@ export function openStore(dbPath) {
   ensureOfficerSort(db);
   ensureOriginalFiles(db);
   const store = new Store(db);
+  db.exec("DELETE FROM access_log WHERE action NOT IN ('로그인', 'admin로그인')");
+  store.pruneExpiredAccess();
   ensureAttachmentDepartments(store);
   try {
     fs.chmodSync(dbPath, 0o600);
@@ -212,10 +216,30 @@ export class Store {
     this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, String(value));
   }
 
-  log(entry) {
+  recordLogin(userId, name, position) {
     this.db
-      .prepare('INSERT INTO access_log (user_id, name, position, action, target, at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(entry.userId, entry.name, entry.position || '', entry.action, entry.target || '', entry.at);
+      .prepare('INSERT INTO access_log (user_id, name, position, action, at) VALUES (?, ?, ?, ?, ?)')
+      .run(userId, name, position, userId === 'admin' ? 'admin로그인' : '로그인', new Date().toISOString());
+  }
+
+  pruneExpiredAccess(now = new Date()) {
+    const today = todayKey(now);
+    if (today === this.accessPrunedDay) return;
+    // Keep the entire cutoff date in Korea. Clamp month ends (e.g. Aug 31 → Feb 28/29).
+    this.db.prepare(`DELETE FROM access_log
+      WHERE at < strftime('%Y-%m-%dT%H:%M:%fZ', ?, '-6 months', 'floor', '-9 hours')`).run(today);
+    this.accessPrunedDay = today;
+  }
+
+  loginHistory(beforeId) {
+    this.pruneExpiredAccess();
+    const limit = 100;
+    const rows = this.db.prepare(`SELECT id, name, position, at FROM access_log
+      WHERE id < ? ORDER BY id DESC LIMIT ?`).all(beforeId, limit + 1);
+    const entries = rows.slice(0, limit);
+    const { count } = this.db.prepare(`SELECT COUNT(DISTINCT user_id) AS count FROM access_log
+      WHERE at >= strftime('%Y-%m-%dT%H:%M:%fZ', ?, '-9 hours')`).get(todayKey());
+    return { entries, todayCount: count, nextBeforeId: rows.length > limit ? entries.at(-1).id : null };
   }
 
   recentLogs(limit = 200) {

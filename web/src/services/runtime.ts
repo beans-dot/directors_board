@@ -9,7 +9,6 @@ import {
   loginAdminAccount,
   loginOfficer,
   logoutSession,
-  logAccess,
   materialFile,
   materialMeta,
   pulseServer,
@@ -662,7 +661,6 @@ async function rememberOpened(node: DriveNode): Promise<void> {
   useTree.getState().patch({ seenFileIds: [...seen] });
   const cache = await loadTreeCache();
   if (cache) await saveTreeCache({ ...cache, seenFileIds: [...seen] });
-  await track('열람', node.path.split('/')[0], node.path);
 }
 
 export async function openMaterial(node: DriveNode): Promise<void> {
@@ -1005,10 +1003,6 @@ function mergeFolderAnnotations(current: Annotation[], incoming: Annotation[], f
     ? current.filter((item) => item.folderDate !== folderDate)
     : current.filter((item) => item.driveFileId !== driveFileId);
   return [...kept, ...incoming];
-}
-
-export async function track(action = '열람', folderDate = '', target = ''): Promise<void> {
-  await logAccess(action, target || folderDate);
 }
 
 export async function flushOutbox(): Promise<void> {

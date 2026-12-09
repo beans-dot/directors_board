@@ -207,7 +207,7 @@ export function MaterialsTab() {
 
   const reloadAdmin = async () => {
     const home = await loadAdminHome();
-    useAdmin.getState().patch({ settings: home.settings, devices: home.devices, access: home.access });
+    useAdmin.getState().patch({ settings: home.settings });
   };
 
   const uploadFiles = (files: File[], bucket: string, department?: string) => {

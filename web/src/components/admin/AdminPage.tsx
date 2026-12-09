@@ -13,7 +13,7 @@ import { UsageTipTab } from './UsageTipTab';
 const ADMIN_MENU = [
   ['materials', '회의자료관리', '본문, 별첨, 규정에 PDF와 엑셀 자료를 올립니다.'],
   ['meeting', '회의 일시', '회의 날짜와 시간을 정합니다.'],
-  ['access', '접속 현황', '접속한 기기와 최근 기록을 봅니다.'],
+  ['access', '접속 현황', '최근 6개월의 로그인 기록을 한국시간으로 표시합니다.'],
   ['officers', '보직자', '로그인에 쓰는 직위와 이름을 등록합니다.'],
   ['tips', '사용 Tip', '화면 위 안내 문장을 바꿉니다.'],
 ] as const;
@@ -28,8 +28,6 @@ export function AdminPage() {
     void loadAdminHome()
       .then((home) => {
         useAdmin.getState().patch({
-          devices: home.devices,
-          access: home.access,
           settings: home.settings,
           loading: false,
         });

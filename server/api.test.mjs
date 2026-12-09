@@ -152,6 +152,20 @@ describe('account memos and downloads', () => {
 
       const loginB = await json(port, 'POST', '/login', { officerId: 'user_bbbb2222' });
       const cookieB2 = cookieOf(loginB.cookie);
+      const viewed = await fetch(`http://127.0.0.1:${port}/file?id=${fileId}`, { headers: { Cookie: cookieB2 } });
+      assert.equal(viewed.status, 200);
+      await viewed.arrayBuffer();
+      assert.equal((await json(port, 'POST', '/log', { action: '열람', target: '회의자료' }, cookieB2)).status, 200);
+      assert.equal((await json(port, 'POST', '/log', { action: '로그인' }, cookieB2)).status, 200);
+      assert.equal((await json(port, 'GET', '/admin/access', null, cookieB2)).status, 403);
+      const history = await json(port, 'GET', '/admin/access', null, admin);
+      assert.equal(history.status, 200);
+      assert.deepEqual(history.payload.data.entries.map((row) => row.name), ['이서연', '김민수', '관리자']);
+      assert.equal(server.store.db.prepare('SELECT COUNT(*) AS n FROM access_log').get().n, 3);
+      const compactHome = await json(port, 'GET', '/admin/home?includeAccess=0', null, admin);
+      assert.deepEqual(compactHome.payload.data.access, []);
+      const legacyHome = await json(port, 'GET', '/admin/home', null, admin);
+      assert.deepEqual(legacyHome.payload.data.access.map((row) => row.action), ['로그인', '로그인', 'admin로그인']);
       const seenByB = await json(port, 'GET', `/memos?fileId=${fileId}`, null, cookieB2);
       assert.equal(seenByB.payload.data.annotations.length, 0);
       const deniedUpload = await fetch(`http://127.0.0.1:${port}/admin/files/${fileId}/delete`, {
